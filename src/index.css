@@ -660,9 +660,17 @@ button {
   border-bottom: none;
 }
 
-.search-option:hover,
 .search-option.highlighted {
-  background: #2a2f33;
+  background: rgba(77, 166, 29, 0.22);
+  box-shadow: inset 3px 0 0 var(--green), inset 0 0 0 1px rgba(114, 214, 59, 0.35);
+}
+
+.search-option.highlighted .search-option-title {
+  color: #ffffff;
+}
+
+.search-option.highlighted .search-option-artist {
+  color: #d3e5ce;
 }
 
 .search-option-art {
