@@ -616,7 +616,58 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     expect(isExcludedArtistTrack('Live Forever', 'Definitely Maybe')).toBe(false)
     expect(isExcludedArtistTrack('Live and Let Die', 'Wingspan')).toBe(false)
     expect(isExcludedArtistTrack('Live Your Life (feat. Rihanna)', 'Paper Trail')).toBe(false)
-    expect(isExcludedArtistTrack('Take Me Back (MYRNE Remix)', 'Take Me Back (Remixes)')).toBe(false)
+    expect(
+      isExcludedArtistTrack('Take Me Back (MYRNE Remix)', 'Take Me Back (Remixes)', {
+        durationMs: 210_000,
+        expectedArtist: 'MYRNE',
+      }),
+    ).toBe(false)
+    expect(
+      isExcludedArtistTrack('Harleys In Hawaii (Win and Woo Remix)', 'Single', {
+        durationMs: 195_000,
+        expectedArtist: 'Win and Woo',
+      }),
+    ).toBe(false)
     expect(isExcludedArtistTrack('The Outside', 'Scaled And Icy')).toBe(false)
+
+    // Short intros/interludes, non-song soundtrack cues, and third-party remixes must be excluded
+    expect(
+      isExcludedArtistTrack('Concert Intro', 'Sky: Concert in the Light (Original Game Soundtrack)', {
+        durationMs: 67_000,
+        primaryGenre: 'Video Game',
+        expectedArtist: 'AURORA',
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedArtistTrack('The Forbidden Fruits Of Eden', 'The Gods We Can Touch', {
+        durationMs: 40_000,
+        primaryGenre: 'Pop',
+        expectedArtist: 'AURORA',
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedArtistTrack('Cure For Me (Vintage Culture Extended Remix)', 'Single', {
+        durationMs: 329_000,
+        expectedArtist: 'AURORA',
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedArtistTrack('New Blood (feat. Boy Matthews) [Myon Summer Of Love Mix]', 'Single', {
+        durationMs: 240_000,
+        expectedArtist: 'Gryffin',
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedArtistTrack('A Soul With No King - Remix', 'Single', {
+        durationMs: 315_000,
+        expectedArtist: 'AURORA',
+      }),
+    ).toBe(true)
+    expect(
+      isExcludedArtistTrack("All Too Well (10 Minute Version) [Taylor's Version]", 'Red', {
+        durationMs: 613_000,
+        expectedArtist: 'Taylor Swift',
+      }),
+    ).toBe(false)
   })
 })

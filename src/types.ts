@@ -64,6 +64,7 @@ export interface Track {
   previewUrl: string
   primaryGenre: string
   releaseYear?: number
+  durationMs?: number
   genreMask: number
   listenerMask: number
   listeners: string[]

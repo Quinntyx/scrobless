@@ -504,6 +504,14 @@ const ARTIST_SPAM_TERMS = [
   'demo version',
   'a cappella',
   'acappella',
+  'interlude',
+  'skit',
+  'voice memo',
+  'concert intro',
+  'prelude',
+  'overture',
+  'prologue',
+  'epilogue',
   '(mixed)',
   '[mixed]',
   '(demo)',
@@ -519,11 +527,37 @@ const LIVE_TITLE_RE =
 const LIVE_ALBUM_RE =
   /(?:[([]\s*[^)\]]*\b(?:live|livestream|mtv unplugged|unplugged|spotify sessions?|in concert)\b[^)\]]*[)\]]|\b(?:mtv unplugged|live at |live in |live from |live on |in concert|spotify sessions|livestream version)\b)/i
 
+const VARIANT_PAREN_RE =
+  /[([]\s*([^)\]]*\b(?:remix|reimagined|acoustic|extended|club mix|vip|flip|edit|rework|stripped|orchestral|piano version|harp version|club version|mix)\b[^)\]]*)[)\]]/i
+
+const VARIANT_HYPHEN_RE =
+  /\s+-\s+(.*\b(?:remix|acoustic|extended|club mix|vip|flip|edit|rework|stripped|orchestral|instrumental|mix)\b.*)$/i
+
+const ALLOWED_EDITION_RE =
+  /\b(taylor's version|original mix|album version|single version|radio edit|explicit|clean|deluxe|remaster)\b/i
+
+const NON_SONG_GENRE_RE =
+  /^(video game|spoken word|audiobooks?|comedy|children's music|holiday|christmas|fitness & workout)$/i
+
+const MIN_ARTIST_SONG_DURATION_MS = 85_000
+
+export interface ExcludeTrackMeta {
+  durationMs?: number
+  primaryGenre?: string
+  expectedArtist?: string
+}
+
 /**
  * Returns true for non-studio clutter in curated artist pools: live/livestream/unplugged
- * recordings, multi-song live medleys, karaoke/tributes, DJ "(Mixed)" edits, and demos.
+ * recordings, short intros/interludes/outros/skits (< 85s), non-song genres (e.g. Video Game
+ * soundtrack cues), third-party remixes/edits where the requested artist is NOT the remixer,
+ * multi-song live medleys, karaoke/tributes, DJ "(Mixed)" edits, and demos.
  */
-export function isExcludedArtistTrack(title: string, album = ''): boolean {
+export function isExcludedArtistTrack(
+  title: string,
+  album = '',
+  meta: ExcludeTrackMeta = {},
+): boolean {
   const lowTitle = title.toLowerCase()
   const lowAlbum = album.toLowerCase()
   if (ARTIST_SPAM_TERMS.some((term) => lowTitle.includes(term) || lowAlbum.includes(term))) {
@@ -536,7 +570,53 @@ export function isExcludedArtistTrack(title: string, album = ''): boolean {
   if ((title.match(/\//g) || []).length >= 2) {
     return true
   }
+  if (meta.primaryGenre && NON_SONG_GENRE_RE.test(meta.primaryGenre.trim())) {
+    return true
+  }
+  const durationMs = meta.durationMs ?? 0
+  if (durationMs > 0 && durationMs < MIN_ARTIST_SONG_DURATION_MS) {
+    return true
+  }
+  if (
+    /^\s*(?:intro|outro)\s*$/i.test(title) ||
+    (/\b(?:intro|outro)\b/i.test(title) && (durationMs === 0 || durationMs < 130_000))
+  ) {
+    return true
+  }
+
+  // Drop third-party remixes/alternate versions unless the requested artist is the remixer
+  // (e.g. keep "Take Me Back (MYRNE Remix)" for MYRNE, drop "Cure For Me (Vintage Culture Remix)" for AURORA)
+  const wantArtist = meta.expectedArtist ? normalizeArtistToken(meta.expectedArtist) : ''
+  const pm = title.match(VARIANT_PAREN_RE)
+  if (pm) {
+    const inside = pm[1]
+    if (!ALLOWED_EDITION_RE.test(inside)) {
+      const insideNorm = normalizeText(inside)
+      if (!wantArtist || !insideNorm.includes(wantArtist)) {
+        return true
+      }
+    }
+  }
+  const hm = title.match(VARIANT_HYPHEN_RE)
+  if (hm) {
+    const after = hm[1]
+    if (!ALLOWED_EDITION_RE.test(after)) {
+      const afterNorm = normalizeText(after)
+      if (!wantArtist || !afterNorm.includes(wantArtist)) {
+        return true
+      }
+    }
+  }
+
   return false
+}
+
+function artistCatalogTitleKey(title: string): string {
+  const stripped = title.replace(
+    /\s*[([]\s*(?:from\s+[^)\]]+|lvl\.\d+)\s*[)\]]/gi,
+    '',
+  )
+  return normalizeTrackTitle(stripped)
 }
 
 function versionSortRank(title: string): number {
@@ -629,7 +709,9 @@ async function searchStatsFmArtistCandidates(artistName: string): Promise<StatsF
 async function fetchStatsFmTracksForArtistId(
   artistId: number,
   limit: number,
-): Promise<Array<{ id: number; title: string }>> {
+  expectedArtist: string,
+  minPopularity = 0,
+): Promise<Array<{ id: number; title: string; spotifyPopularity: number }>> {
   try {
     // Note: stats.fm /artists/{id}/tracks returns HTTP 500 when `offset` is passed,
     // but accepts up to `limit=200` directly in a single request.
@@ -644,7 +726,8 @@ async function fetchStatsFmTracksForArtistId(
           t.name &&
           t.externalIds?.appleMusic?.[0] &&
           /^\d+$/.test(t.externalIds.appleMusic[0]) &&
-          !isExcludedArtistTrack(t.name),
+          (t.spotifyPopularity ?? 0) >= minPopularity &&
+          !isExcludedArtistTrack(t.name, '', { expectedArtist }),
       )
       .sort((a, b) => {
         const vr = versionSortRank(a.name!) - versionSortRank(b.name!)
@@ -653,14 +736,14 @@ async function fetchStatsFmTracksForArtistId(
       })
 
     const seenTitles = new Set<string>()
-    const tracks: Array<{ id: number; title: string }> = []
+    const tracks: Array<{ id: number; title: string; spotifyPopularity: number }> = []
     for (const t of items) {
-      const titleKey = normalizeTrackTitle(t.name!)
+      const titleKey = artistCatalogTitleKey(t.name!)
       if (!titleKey || seenTitles.has(titleKey)) continue
       seenTitles.add(titleKey)
       const numId = Number(t.externalIds!.appleMusic![0])
       if (Number.isFinite(numId) && numId > 0) {
-        tracks.push({ id: numId, title: t.name! })
+        tracks.push({ id: numId, title: t.name!, spotifyPopularity: t.spotifyPopularity ?? 0 })
       }
     }
     return tracks
@@ -679,6 +762,7 @@ interface ItunesArtistLookupSong {
   previewUrl?: string
   primaryGenreName?: string
   releaseDate?: string
+  trackTimeMillis?: number
   trackViewUrl?: string
 }
 
@@ -748,7 +832,11 @@ async function fetchItunesSongsByAppleArtistId(
         (r): r is Required<Pick<ItunesArtistLookupSong, 'trackId' | 'trackName' | 'artistName' | 'previewUrl'>> & ItunesArtistLookupSong =>
           r.wrapperType === 'track' &&
           Boolean(r.trackId && r.trackName && r.artistName && r.previewUrl) &&
-          !isExcludedArtistTrack(r.trackName!, r.collectionName ?? ''),
+          !isExcludedArtistTrack(r.trackName!, r.collectionName ?? '', {
+            durationMs: r.trackTimeMillis,
+            primaryGenre: r.primaryGenreName,
+            expectedArtist,
+          }),
       )
       // Stable sort preserves Apple Music's native popularity ranking within studio tracks
       // while pushing remixes/acoustics behind studio originals.
@@ -761,7 +849,7 @@ async function fetchItunesSongsByAppleArtistId(
       if (!verifyHydratedTrackMatch({ title: r.trackName, artist: r.artistName }, expectedArtist)) continue
       const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
       if (cutoffYear && parsedYear && parsedYear > cutoffYear) continue
-      const key = `${normalizeArtistToken(r.artistName)}|${normalizeTrackTitle(r.trackName)}`
+      const key = `${normalizeArtistToken(r.artistName)}|${artistCatalogTitleKey(r.trackName)}`
       if (seen.has(key)) continue
       seen.add(key)
       rawAccepted.push(r)
@@ -872,8 +960,9 @@ export async function buildArtistsGroup(options: {
       const target = batch[j]
       const artistKey = normalizeArtistToken(target.artistName)
       for (const song of results[j]) {
-        const dedupeKey = `${normalizeArtistToken(song.artist)}|${normalizeTrackTitle(song.title)}`
-        const baseKey = `${artistKey}|${normalizeTrackTitle(song.title)}`
+        const titleKey = artistCatalogTitleKey(song.title)
+        const dedupeKey = `${normalizeArtistToken(song.artist)}|${titleKey}`
+        const baseKey = `${artistKey}|${titleKey}`
         if (seenHydratedKeys.has(dedupeKey) || seenBaseArtistTitleKeys.has(baseKey) || resolvedRows.has(song.id)) {
           continue
         }
@@ -913,7 +1002,12 @@ export async function buildArtistsGroup(options: {
       batchIndices.map((idx) => {
         const matched = matchedArtists[idx]
         if (!matched?.id) return Promise.resolve([])
-        return fetchStatsFmTracksForArtistId(matched.id, statsFmLimit)
+        const artistName = artists[idx]
+        const alreadyLoaded = acceptedPerArtist.get(normalizeArtistToken(artistName)) ?? 0
+        // When Apple Music already provided a solid studio catalog, only pull genuinely popular
+        // collabs/remixes from stats.fm so 0-popularity deep cuts never pollute the pool.
+        const minPop = alreadyLoaded >= 15 ? 25 : 0
+        return fetchStatsFmTracksForArtistId(matched.id, statsFmLimit, artistName, minPop)
       }),
     )
 
@@ -924,7 +1018,7 @@ export async function buildArtistsGroup(options: {
       const matched = matchedArtists[artistIdx]
       for (const item of trackLists[j]) {
         if (resolvedRows.has(item.id) || directCandidates.has(item.id)) continue
-        const baseKey = `${artistKey}|${normalizeTrackTitle(item.title)}`
+        const baseKey = `${artistKey}|${artistCatalogTitleKey(item.title)}`
         if (seenBaseArtistTitleKeys.has(baseKey)) continue
         directCandidates.set(item.id, {
           expectedArtist: artistName,
@@ -953,7 +1047,15 @@ export async function buildArtistsGroup(options: {
     for (const h of hydrated) {
       const meta = directCandidates.get(h.id)
       if (!meta) continue
-      if (isExcludedArtistTrack(h.title, h.album)) continue
+      if (
+        isExcludedArtistTrack(h.title, h.album, {
+          durationMs: h.durationMs,
+          primaryGenre: h.primaryGenre,
+          expectedArtist: meta.expectedArtist,
+        })
+      ) {
+        continue
+      }
       if (!verifyHydratedTrackMatch(h, meta.expectedArtist, meta.expectedTitle)) {
         // Reject bad stats.fm Apple Music crosswalks (e.g. a remix resolving to the non-remix original)
         continue
@@ -961,9 +1063,10 @@ export async function buildArtistsGroup(options: {
       if (cutoffYear && h.releaseYear && h.releaseYear > cutoffYear) {
         continue
       }
-      const dedupeKey = `${normalizeArtistToken(h.artist)}|${normalizeTrackTitle(h.title)}`
+      const titleKey = artistCatalogTitleKey(h.title)
+      const dedupeKey = `${normalizeArtistToken(h.artist)}|${titleKey}`
       const artistKey = normalizeArtistToken(meta.expectedArtist)
-      const baseKey = `${artistKey}|${normalizeTrackTitle(h.title)}`
+      const baseKey = `${artistKey}|${titleKey}`
       if (seenHydratedKeys.has(dedupeKey) || seenBaseArtistTitleKeys.has(baseKey) || resolvedRows.has(h.id)) {
         continue
       }
@@ -1047,6 +1150,7 @@ export async function buildArtistsGroup(options: {
           previewUrl?: string
           primaryGenreName?: string
           releaseDate?: string
+          trackTimeMillis?: number
           trackViewUrl?: string
         }>
       }
@@ -1054,7 +1158,18 @@ export async function buildArtistsGroup(options: {
       const seenTitles = new Set<string>()
       const rawFallbackAccepted: ItunesArtistLookupSong[] = []
       const sortedResults = (data.results ?? [])
-        .filter((r) => r.trackId && r.trackName && r.artistName && r.previewUrl && !isExcludedArtistTrack(r.trackName, r.collectionName ?? ''))
+        .filter(
+          (r) =>
+            r.trackId &&
+            r.trackName &&
+            r.artistName &&
+            r.previewUrl &&
+            !isExcludedArtistTrack(r.trackName, r.collectionName ?? '', {
+              durationMs: r.trackTimeMillis,
+              primaryGenre: r.primaryGenreName,
+              expectedArtist: artist,
+            }),
+        )
         .sort((a, b) => versionSortRank(a.trackName!) - versionSortRank(b.trackName!))
 
       for (const r of sortedResults) {

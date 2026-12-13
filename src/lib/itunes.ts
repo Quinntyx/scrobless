@@ -12,6 +12,7 @@ interface ItunesRawTrack {
   previewUrl?: string
   primaryGenreName?: string
   releaseDate?: string
+  trackTimeMillis?: number
   trackViewUrl?: string
   wrapperType?: string
   kind?: string
@@ -34,6 +35,7 @@ interface CachedItunesTrack {
   previewUrl: string
   primaryGenre: string
   releaseYear?: number
+  durationMs?: number
   trackViewUrl?: string
 }
 
@@ -105,6 +107,7 @@ function toCachedTrack(r: ItunesRawTrack): CachedItunesTrack | null {
     previewUrl: r.previewUrl,
     primaryGenre: r.primaryGenreName || 'Pop',
     releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+    durationMs: typeof r.trackTimeMillis === 'number' && r.trackTimeMillis > 0 ? r.trackTimeMillis : undefined,
     trackViewUrl: r.trackViewUrl,
   }
 }
@@ -264,6 +267,7 @@ export interface PrimeItunesTrackInput {
   previewUrl?: string
   primaryGenreName?: string
   releaseDate?: string
+  trackTimeMillis?: number
   trackViewUrl?: string
 }
 
@@ -345,6 +349,7 @@ export async function hydrateCompactTracks(
       previewUrl: info.previewUrl,
       primaryGenre: info.primaryGenre,
       releaseYear: info.releaseYear,
+      durationMs: info.durationMs,
       genreMask: ct.genreMask,
       listenerMask: ct.listenerMask,
       listeners: decodeListenerNames(ct.listenerMask, users),
