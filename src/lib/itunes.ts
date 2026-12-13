@@ -162,9 +162,15 @@ export function scoreItunesCandidate(
     return -100
   }
 
-  // Penalize remixes/live/acoustic unless the target title itself requested them
+  // Reject silently dropping a requested remix/VIP/flip into the non-remix original
   const rawCandLower = candidate.trackName.toLowerCase()
   const rawWantLower = targetTitle.toLowerCase()
+  const remixMarkerRe = /\b(remix|vip|flip|bootleg)\b/i
+  if (remixMarkerRe.test(rawWantLower) && !remixMarkerRe.test(rawCandLower)) {
+    return -150
+  }
+
+  // Penalize remixes/live/acoustic unless the target title itself requested them
   let versionPenalty = 0
   for (const tag of ['remix', 'live', 'acoustic', 'sped up', 'slowed', 'instrumental', 'demo', 'vacation']) {
     if (rawCandLower.includes(tag) && !rawWantLower.includes(tag)) {

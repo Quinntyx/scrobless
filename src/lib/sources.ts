@@ -1,5 +1,5 @@
 import type { ChallengePayload, CompactTrack } from '../types'
-import { extractArtists, normalizeArtistToken, normalizeTrackTitle } from './artistMatch'
+import { extractArtists, normalizeArtistToken, normalizeText, normalizeTrackTitle } from './artistMatch'
 import { selectDynamicCategories } from './genres'
 import { hydrateCompactTracks, resolveTrackOnItunes, scoreItunesCandidate } from './itunes'
 import { buildChallengeFromCandidates, fetchGroupScrobbles, type AggregatedScrobbleTrack } from './lastfm'
@@ -72,6 +72,54 @@ interface StatsFmArtistItem {
     name?: string
     genres?: string[]
   }
+}
+
+const REMIX_MARKER_RE = /\b(remix|vip|flip|bootleg)\b/i
+
+/**
+ * Verifies that a hydrated iTunes track genuinely matches the expected artist/title from
+ * stats.fm — rejecting bad Spotify->Apple Music crosswalk IDs where a remix silently
+ * resolves to the original track (or drops the requested artist altogether).
+ */
+export function verifyHydratedTrackMatch(
+  hydrated: { title: string; artist: string; artists?: string[] },
+  expectedArtist: string,
+  expectedTitle?: string,
+): boolean {
+  const hydratedArtists =
+    hydrated.artists && hydrated.artists.length > 0
+      ? hydrated.artists
+      : extractArtists(hydrated.artist, hydrated.title)
+  const expectedArtists = extractArtists(expectedArtist, expectedTitle ?? '')
+  const hydratedTitleText = normalizeText(hydrated.title)
+
+  const artistMatched = expectedArtists.some((want) => {
+    if (!want) return false
+    if (hydratedArtists.some((got) => got === want)) return true
+    if (want.length >= 4 && hydratedArtists.some((got) => got.includes(want) || want.includes(got))) {
+      return true
+    }
+    // Remixer credited in title, e.g. "Take Me Back (MYRNE Remix)"
+    if (want.length >= 3 && hydratedTitleText.includes(want)) {
+      return true
+    }
+    return false
+  })
+  if (!artistMatched) return false
+
+  if (expectedTitle) {
+    // If the source track was a remix/VIP/flip, reject a hydrated non-remix original
+    if (REMIX_MARKER_RE.test(expectedTitle) && !REMIX_MARKER_RE.test(hydrated.title)) {
+      return false
+    }
+    const wantTitle = normalizeTrackTitle(expectedTitle)
+    const gotTitle = normalizeTrackTitle(hydrated.title)
+    if (wantTitle && gotTitle && wantTitle !== gotTitle && !gotTitle.includes(wantTitle) && !wantTitle.includes(gotTitle)) {
+      return false
+    }
+  }
+
+  return true
 }
 
 async function fetchStatsFmJson<T>(url: string): Promise<T> {
@@ -251,15 +299,24 @@ export async function buildStatsFmGroup(options: {
       listenerMask: d.listenerMask,
     }))
     const hydrated = await hydrateCompactTracks(prelimCompact, users)
+    const directById = new Map<number, CandidateWithDirectId>()
     const tagById = new Map<number, string[]>()
     for (const d of directItems) {
       if (d.appleMusicId) {
+        directById.set(d.appleMusicId, d)
         const primaryArtistKey = normalizeArtistToken(d.artist.split(',')[0] || d.artist)
         tagById.set(d.appleMusicId, d.tags.length > 0 ? d.tags : allArtistGenres.get(primaryArtistKey) ?? [])
       }
     }
+    const matchedDirectIds = new Set<number>()
     for (const h of hydrated) {
       if (resolvedRows.size >= targetPoolSize) break
+      const expected = directById.get(h.id)
+      if (expected && !verifyHydratedTrackMatch(h, expected.artist, expected.title)) {
+        // stats.fm Apple Music crosswalk pointed to a mismatched track or dropped a remix; retry via iTunes search
+        continue
+      }
+      matchedDirectIds.add(h.id)
       resolvedRows.set(h.id, {
         id: h.id,
         listenerMask: h.listenerMask,
@@ -267,6 +324,11 @@ export async function buildStatsFmGroup(options: {
         tags: tagById.get(h.id) ?? [],
         releaseYear: h.releaseYear,
       })
+    }
+    for (const d of directItems) {
+      if (d.appleMusicId && !matchedDirectIds.has(d.appleMusicId)) {
+        fallbackItems.push(d)
+      }
     }
   }
 
@@ -449,15 +511,15 @@ function isArtistSpamTrack(title: string): boolean {
 async function fetchArtistAppleIdsFromStatsFm(
   artistName: string,
   perArtist: number,
-): Promise<{ ids: number[]; genres: string[] }> {
+): Promise<{ tracks: Array<{ id: number; title: string }>; genres: string[] }> {
   try {
     const searchRes = await fetch(
       `https://api.stats.fm/api/v1/search/elastic?query=${encodeURIComponent(artistName)}&type=artist&limit=4`,
     )
-    if (!searchRes.ok) return { ids: [], genres: [] }
+    if (!searchRes.ok) return { tracks: [], genres: [] }
     const searchData = (await searchRes.json()) as StatsFmArtistSearchResult
     const candidates = searchData.items?.artists ?? []
-    if (candidates.length === 0) return { ids: [], genres: [] }
+    if (candidates.length === 0) return { tracks: [], genres: [] }
 
     const targetNorm = normalizeArtistToken(artistName)
     const matched =
@@ -471,12 +533,12 @@ async function fetchArtistAppleIdsFromStatsFm(
             (normalizeArtistToken(a.name).includes(targetNorm) ||
               targetNorm.includes(normalizeArtistToken(a.name))),
         )
-    if (!matched?.id) return { ids: [], genres: [] }
+    if (!matched?.id) return { tracks: [], genres: [] }
 
     const tracksRes = await fetch(
       `https://api.stats.fm/api/v1/artists/${matched.id}/tracks?limit=100`,
     )
-    if (!tracksRes.ok) return { ids: [], genres: matched.genres ?? [] }
+    if (!tracksRes.ok) return { tracks: [], genres: matched.genres ?? [] }
     const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
     const items = (tracksData.items ?? [])
       .filter(
@@ -488,21 +550,22 @@ async function fetchArtistAppleIdsFromStatsFm(
       )
       .sort((a, b) => (b.spotifyPopularity ?? 0) - (a.spotifyPopularity ?? 0))
 
+    // Fetch a small buffer (+3) so post-hydration verification can drop any bad crosswalk IDs cleanly
     const seenTitles = new Set<string>()
-    const ids: number[] = []
+    const tracks: Array<{ id: number; title: string }> = []
     for (const t of items) {
       const titleKey = normalizeTrackTitle(t.name!)
       if (!titleKey || seenTitles.has(titleKey)) continue
       seenTitles.add(titleKey)
       const numId = Number(t.externalIds!.appleMusic![0])
       if (Number.isFinite(numId) && numId > 0) {
-        ids.push(numId)
-        if (ids.length >= perArtist) break
+        tracks.push({ id: numId, title: t.name! })
+        if (tracks.length >= perArtist + 3) break
       }
     }
-    return { ids, genres: matched.genres ?? [] }
+    return { tracks, genres: matched.genres ?? [] }
   } catch {
-    return { ids: [], genres: [] }
+    return { tracks: [], genres: [] }
   }
 }
 
@@ -526,7 +589,10 @@ export async function buildArtistsGroup(options: {
             : 4
 
   // Stage 1: Resolve artists via stats.fm in concurrent batches (avoids iTunes 20/min search rate limits)
-  const directCandidates = new Map<number, { listenerMask: number; tags: string[] }>()
+  const directCandidates = new Map<
+    number,
+    { expectedArtist: string; expectedTitle: string; tags: string[] }
+  >()
   const missedArtists: Array<{ name: string; index: number }> = []
   const CONCURRENCY = 6
 
@@ -543,19 +609,20 @@ export async function buildArtistsGroup(options: {
 
     for (let j = 0; j < batch.length; j++) {
       const artistIdx = i + j
+      const artistName = batch[j]
       const res = results[j]
-      if (res.ids.length === 0) {
-        missedArtists.push({ name: batch[j], index: artistIdx })
+      if (res.tracks.length === 0) {
+        missedArtists.push({ name: artistName, index: artistIdx })
         continue
       }
-      const mask = artistIdx < 16 ? 1 << artistIdx : 0
-      for (const id of res.ids) {
-        if (directCandidates.size >= maxTotalTracks + 80) break
-        const existing = directCandidates.get(id)
-        if (existing) {
-          existing.listenerMask |= mask
-        } else {
-          directCandidates.set(id, { listenerMask: mask, tags: res.genres })
+      for (const item of res.tracks) {
+        if (directCandidates.size >= maxTotalTracks + 160) break
+        if (!directCandidates.has(item.id)) {
+          directCandidates.set(item.id, {
+            expectedArtist: artistName,
+            expectedTitle: item.title,
+            tags: res.genres,
+          })
         }
       }
     }
@@ -565,18 +632,17 @@ export async function buildArtistsGroup(options: {
     number,
     { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
   >()
+  const acceptedPerArtist = new Map<string, number>()
 
-  // Stage 2: Batch-verify all direct Apple Music IDs (80 IDs per request)
+  // Stage 2: Batch-verify all direct Apple Music IDs (80 IDs per request) AND confirm artist/remix match
   if (directCandidates.size > 0) {
     onProgress?.({ message: 'Preparing audio previews & genres...', pct: 68 })
-    const compactBatch: CompactTrack[] = Array.from(directCandidates.entries()).map(
-      ([id, meta]) => ({
-        id,
-        genreMask: 0,
-        listenerMask: meta.listenerMask,
-      }),
-    )
-    const hydrated = await hydrateCompactTracks(compactBatch, artists.slice(0, 16), (loaded, total) => {
+    const compactBatch: CompactTrack[] = Array.from(directCandidates.keys()).map((id) => ({
+      id,
+      genreMask: 0,
+      listenerMask: 0,
+    }))
+    const hydrated = await hydrateCompactTracks(compactBatch, [], (loaded, total) => {
       const ratio = total > 0 ? loaded / total : 1
       onProgress?.({
         message: `Loading previews (${loaded}/${total})...`,
@@ -587,13 +653,32 @@ export async function buildArtistsGroup(options: {
     for (const h of hydrated) {
       if (resolvedRows.size >= maxTotalTracks) break
       const meta = directCandidates.get(h.id)
+      if (!meta) continue
+      if (!verifyHydratedTrackMatch(h, meta.expectedArtist, meta.expectedTitle)) {
+        // Reject bad stats.fm Apple Music crosswalks (e.g. a remix resolving to the non-remix original)
+        continue
+      }
+      const artistKey = normalizeArtistToken(meta.expectedArtist)
+      const prevCount = acceptedPerArtist.get(artistKey) ?? 0
+      if (prevCount >= perArtist) continue
+      acceptedPerArtist.set(artistKey, prevCount + 1)
+
       resolvedRows.set(h.id, {
         id: h.id,
-        listenerMask: h.listenerMask,
+        listenerMask: 0,
         primaryGenre: h.primaryGenre,
-        tags: meta?.tags ?? [],
+        tags: meta.tags,
         releaseYear: h.releaseYear,
       })
+    }
+  }
+
+  // Include any artists whose stats.fm candidates all failed crosswalk verification in the fallback list
+  for (let i = 0; i < artists.length; i++) {
+    const artistName = artists[i]
+    const key = normalizeArtistToken(artistName)
+    if ((acceptedPerArtist.get(key) ?? 0) === 0 && !missedArtists.some((m) => m.index === i)) {
+      missedArtists.push({ name: artistName, index: i })
     }
   }
 
@@ -601,7 +686,7 @@ export async function buildArtistsGroup(options: {
   const fallbackTargets = missedArtists.slice(0, 20)
   let consecutiveFailures = 0
   for (let i = 0; i < fallbackTargets.length && resolvedRows.size < maxTotalTracks; i++) {
-    const { name: artist, index: artistIdx } = fallbackTargets[i]
+    const { name: artist } = fallbackTargets[i]
     onProgress?.({
       message: `Searching remaining artists (${artist})...`,
       pct: 86 + Math.round(((i + 1) / Math.max(1, fallbackTargets.length)) * 12),
@@ -634,18 +719,18 @@ export async function buildArtistsGroup(options: {
 
       const seenTitles = new Set<string>()
       let added = 0
-      const mask = artistIdx < 16 ? 1 << artistIdx : 0
       for (const r of data.results ?? []) {
         if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) continue
         const score = scoreItunesCandidate(r, artist, r.trackName)
         if (score < 60) continue
+        if (!verifyHydratedTrackMatch({ title: r.trackName, artist: r.artistName }, artist)) continue
         const normTitle = normalizeTrackTitle(r.trackName)
         if (seenTitles.has(normTitle) || resolvedRows.has(r.trackId)) continue
         seenTitles.add(normTitle)
         const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
         resolvedRows.set(r.trackId, {
           id: r.trackId,
-          listenerMask: mask,
+          listenerMask: 0,
           primaryGenre: r.primaryGenreName || 'Pop',
           tags: [],
           releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,

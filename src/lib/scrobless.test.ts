@@ -11,7 +11,8 @@ import {
   getLastCompletedWeekCutoffTs,
 } from './magicLink'
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
-import { parsePeopleInput } from './sources'
+import { parsePeopleInput, verifyHydratedTrackMatch } from './sources'
+import { scoreItunesCandidate } from './itunes'
 import { computePersonalStats } from './stats'
 import {
   exportUserDataToken,
@@ -445,5 +446,39 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     expect(globalStats.played).toBe(2)
     expect(globalStats.won).toBe(2)
     expect(globalStats.bestStreak).toBe(9)
+  })
+
+  it('rejects mismatched remix crosswalks where the requested remixer is missing on iTunes', () => {
+    // Regression: MYRNE remix mapped by stats.fm to the non-remix original by Yellow Claw, CORSAK & Julia Wu
+    expect(
+      verifyHydratedTrackMatch(
+        { title: 'Take Me Back', artist: 'Yellow Claw, CORSAK & Julia Wu' },
+        'MYRNE',
+        'Take Me Back (MYRNE Remix)',
+      ),
+    ).toBe(false)
+
+    // True remix crediting MYRNE in title passes
+    expect(
+      verifyHydratedTrackMatch(
+        { title: 'Take Me Back (MYRNE Remix)', artist: 'Yellow Claw, CORSAK & Julia Wu' },
+        'MYRNE',
+        'Take Me Back (MYRNE Remix)',
+      ),
+    ).toBe(true)
+
+    // iTunes scorer also rejects non-remix original when a remix was explicitly requested
+    expect(
+      scoreItunesCandidate(
+        {
+          trackId: 123,
+          trackName: 'Take Me Back',
+          artistName: 'Yellow Claw, CORSAK & Julia Wu',
+          previewUrl: 'https://example.com/a.m4a',
+        },
+        'Yellow Claw',
+        'Take Me Back (MYRNE Remix)',
+      ),
+    ).toBeLessThan(0)
   })
 })
