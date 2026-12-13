@@ -99,22 +99,22 @@ const IGNORED_TAGS = new Set([
 ])
 
 const CANONICAL_RULES: ReadonlyArray<[RegExp, string]> = [
+  [/\b(rap metal|nu metal|metalcore|death metal|black metal|thrash|heavy metal|djent|doom metal|metal)\b/i, 'Metal'],
+  [/\b(rap rock|garage rock|indie rock|math rock|noise rock|post[- ]?rock|shoegaze|britpop)\b/i, 'Indie Rock'],
+  [/\b(pop punk|post[- ]?punk|punk|emo|hardcore|screamo|grunge)\b/i, 'Punk / Emo'],
   [/\b(hip[- ]?hop|rap|trap|drill|grime|boom bap|cloud rap)\b/i, 'Hip Hop'],
   [/\b(r&b|rnb|neo[- ]?soul|soul|motown)\b/i, 'R&B'],
   [/\b(k[- ]?pop|korean pop)\b/i, 'K-Pop'],
   [/\b(j[- ]?pop|japanese pop|city pop)\b/i, 'J-Pop'],
   [/\b(synth[- ]?pop|electropop|hyperpop|dance pop|dream pop)\b/i, 'Synthpop'],
   [/\b(indie pop|bedroom pop|art pop|chamber pop)\b/i, 'Indie Pop'],
-  [/\b(indie rock|garage rock|math rock|noise rock|post[- ]?rock|shoegaze|britpop)\b/i, 'Indie Rock'],
   [/\b(indie)\b/i, 'Indie'],
-  [/\b(post[- ]?punk|punk|pop punk|emo|hardcore|screamo|grunge)\b/i, 'Punk / Emo'],
-  [/\b(metal|heavy metal|death metal|black metal|thrash|metalcore|djent|doom)\b/i, 'Metal'],
   [/\b(alternative|alt[- ]?rock)\b/i, 'Alternative'],
   [/\b(classic rock|hard rock|psychedelic rock|prog rock|progressive rock|rock)\b/i, 'Rock'],
-  [/\b(house|deep house|tech house|progressive house)\b/i, 'House'],
-  [/\b(techno|trance|hardstyle|acid)\b/i, 'Techno'],
-  [/\b(drum and bass|drum & bass|dnb|jungle|dubstep|uk garage|breakbeat)\b/i, 'Bass / DnB'],
-  [/\b(edm|electronic|electronica|dance|electro|synthwave|idm|club|future bass)\b/i, 'Electronic'],
+  [/\b(house|deep house|tech house|progressive house|tropical house|slap house|acid house)\b/i, 'House'],
+  [/\b(techno|trance|hardstyle|psytrance|acid techno|melodic techno)\b/i, 'Techno'],
+  [/\b(drum and bass|drum & bass|dnb|jungle|dubstep|uk garage|breakbeat|riddim|brostep|drumstep|neurofunk)\b/i, 'Bass / DnB'],
+  [/\b(edm|electronic|electronica|dance|electro|synthwave|idm|club|future bass|melodic bass|color bass|midtempo)\b/i, 'Electronic'],
   [/\b(country|americana|bluegrass)\b/i, 'Country'],
   [/\b(folk|acoustic|singer[/-]songwriter)\b/i, 'Folk'],
   [/\b(jazz|bossa nova|swing|bebop)\b/i, 'Jazz'],
@@ -292,7 +292,15 @@ export function classifyGenreMask(primaryGenre: string, tags: string[] = []): nu
 
   for (const token of combined) {
     const canon = canonicalizeTag(token)
-    if (canon === 'Pop' || canon === 'Synthpop' || canon === 'Indie Pop' || canon === 'K-Pop' || canon === 'J-Pop') {
+    if (
+      canon === 'Pop' ||
+      canon === 'Synthpop' ||
+      canon === 'Indie Pop' ||
+      canon === 'K-Pop' ||
+      canon === 'J-Pop' ||
+      canon === 'R&B' ||
+      canon === 'Funk / Disco'
+    ) {
       mask |= GENRE_BITS.pop
     }
     if (
@@ -307,7 +315,7 @@ export function classifyGenreMask(primaryGenre: string, tags: string[] = []): nu
     ) {
       mask |= GENRE_BITS.rock
     }
-    if (canon === 'Hip Hop' || canon === 'R&B' || canon === 'Funk / Disco') {
+    if (canon === 'Hip Hop') {
       mask |= GENRE_BITS.hiphop
     }
     if (canon === 'Electronic' || canon === 'House' || canon === 'Techno' || canon === 'Bass / DnB' || canon === 'Ambient') {

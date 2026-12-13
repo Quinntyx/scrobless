@@ -238,19 +238,35 @@ function isSpam(title, artist) {
 }
 
 function classifyGenreMask(primaryGenre = '', hintGenres = []) {
-  const tokens = [primaryGenre, ...hintGenres].join(' ').toLowerCase()
+  const pg = primaryGenre.toLowerCase().trim()
+  const hints = hintGenres.map((h) => h.toLowerCase().trim()).filter(Boolean)
+
+  // Trust iTunes primaryGenre first so rock/hip-hop/pop artists never bleed into EDM via noisy sub-tags
+  if (/(electronic|dance|house|techno|trance|dubstep|drum\s*&?\s*bass|jungle|garage|breakbeat|electronica)/i.test(pg)) {
+    return GENRE_BITS.edm
+  }
+  if (/(hip[\s-]?hop|rap|trap)/i.test(pg)) {
+    return GENRE_BITS.hiphop
+  }
+  if (/(rock|metal|punk|grunge|alternative|indie rock)/i.test(pg)) {
+    return GENRE_BITS.rock
+  }
+  if (/(pop|r&b|soul|k-pop|j-pop|singer\/songwriter|motown|disco|funk|adult contemporary|latin)/i.test(pg)) {
+    return GENRE_BITS.pop
+  }
+
+  // Fallback for Soundtrack / other primaryGenres using compound-safe hint tag checks
   let mask = 0
-  if (/(pop|r&b|soul|k-pop|j-pop|singer\/songwriter|motown|disco|funk|adult contemporary)/.test(tokens)) {
-    mask |= GENRE_BITS.pop
-  }
-  if (/(rock|alt|indie|metal|punk|grunge|britpop|shoegaze|post-punk|classic rock|hard rock|new wave|folk)/.test(tokens)) {
-    mask |= GENRE_BITS.rock
-  }
-  if (/(hip[\s-]?hop|rap|trap|drill|grime|boom bap|urban)/.test(tokens)) {
-    mask |= GENRE_BITS.hiphop
-  }
-  if (/(electronic|dance|edm|house|techno|trance|dubstep|drum|synth|electro|ambient|club|garage|jungle|brostep)/.test(tokens)) {
-    mask |= GENRE_BITS.edm
+  for (const h of hints) {
+    if (/\b(rap metal|nu metal|metal|garage rock|indie rock|punk|pop punk|britpop|grunge|rock)\b/.test(h)) {
+      mask |= GENRE_BITS.rock
+    } else if (/\b(hip[\s-]?hop|rap|trap|drill|grime|boom bap)\b/.test(h)) {
+      mask |= GENRE_BITS.hiphop
+    } else if (/\b(edm|electronic|dance|house|techno|trance|dubstep|drum and bass|drum & bass|dnb|uk garage|future bass|riddim|brostep|synthwave)\b/.test(h)) {
+      mask |= GENRE_BITS.edm
+    } else if (/\b(pop|r&b|soul|k-pop|j-pop|synthpop)\b/.test(h)) {
+      mask |= GENRE_BITS.pop
+    }
   }
   return mask || GENRE_BITS.pop
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { evaluateGuess, extractArtists, normalizeTrackTitle } from './artistMatch'
-import { classifyGenreMask, GENRE_BITS, selectDynamicCategories } from './genres'
+import { canonicalizeTag, classifyGenreMask, GENRE_BITS, selectDynamicCategories } from './genres'
 import { parseLastfmUsernames, parseManualOrCsvTracks } from './lastfm'
 import {
   decodeChallenge,
@@ -218,11 +218,30 @@ describe('Last.fm parsing & genre classification', () => {
     expect(rows.map((r) => `${r.artist} - ${r.title}`)).toContain('The Killers - Mr. Brightside')
   })
 
-  it('maps iTunes genres and Last.fm tags into Songless categories', () => {
+  it('maps iTunes genres and Last.fm tags into Songless categories without compound-tag bleed', () => {
     expect(classifyGenreMask('Electronic', ['house', 'dance']) & GENRE_BITS.edm).toBeTruthy()
     expect(classifyGenreMask('Alternative', ['indie rock']) & GENRE_BITS.rock).toBeTruthy()
     expect(classifyGenreMask('Hip-Hop/Rap', ['rap']) & GENRE_BITS.hiphop).toBeTruthy()
     expect(classifyGenreMask('Pop', ['synthpop']) & GENRE_BITS.pop).toBeTruthy()
+
+    // Compound tags must not bleed into unrelated genres (e.g. Arctic Monkeys "garage rock" -> EDM)
+    expect(canonicalizeTag('garage rock')).toBe('Indie Rock')
+    expect(classifyGenreMask('Alternative', ['garage rock', 'indie rock']) & GENRE_BITS.edm).toBe(0)
+    expect(classifyGenreMask('Alternative', ['garage rock', 'indie rock']) & GENRE_BITS.rock).toBeTruthy()
+
+    expect(canonicalizeTag('rap metal')).toBe('Metal')
+    expect(classifyGenreMask('Hard Rock', ['rap metal', 'nu metal']) & GENRE_BITS.hiphop).toBe(0)
+
+    expect(canonicalizeTag('pop punk')).toBe('Punk / Emo')
+    expect(canonicalizeTag('britpop')).toBe('Indie Rock')
+    expect(classifyGenreMask('Alternative', ['pop punk', 'britpop']) & GENRE_BITS.pop).toBe(0)
+
+    expect(canonicalizeTag('alternative hip hop')).toBe('Hip Hop')
+    expect(classifyGenreMask('Hip-Hop/Rap', ['alternative hip hop']) & GENRE_BITS.rock).toBe(0)
+
+    expect(canonicalizeTag('acid jazz')).toBe('Jazz')
+    expect(canonicalizeTag('uk garage')).toBe('Bass / DnB')
+    expect(canonicalizeTag('drum and bass')).toBe('Bass / DnB')
   })
 
   it('parses newline-delimited stats.fm, ListenBrainz, and artist inputs cleanly without API keys', () => {
@@ -363,13 +382,27 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     expect(decodeChallenge(token)).toEqual(v2Payload)
   })
 
-  it('prevents back-to-back repeats across cycle boundaries and provides a deep Global pool', () => {
+  it('prevents back-to-back repeats across cycle boundaries and provides a clean, balanced Global pool', () => {
     expect(STARTER_CHALLENGE.tracks.length).toBeGreaterThanOrEqual(400)
     expect(GLOBAL_PREHYDRATED_TRACKS.length).toBe(STARTER_CHALLENGE.tracks.length)
-    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.pop) !== 0).length).toBeGreaterThanOrEqual(80)
-    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.rock) !== 0).length).toBeGreaterThanOrEqual(80)
-    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.hiphop) !== 0).length).toBeGreaterThanOrEqual(80)
-    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.edm) !== 0).length).toBeGreaterThanOrEqual(80)
+    const popTracks = GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.pop) !== 0)
+    const rockTracks = GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.rock) !== 0)
+    const hiphopTracks = GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.hiphop) !== 0)
+    const edmTracks = GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.edm) !== 0)
+
+    expect(popTracks.length).toBeGreaterThanOrEqual(90)
+    expect(rockTracks.length).toBeGreaterThanOrEqual(90)
+    expect(hiphopTracks.length).toBeGreaterThanOrEqual(85)
+    expect(edmTracks.length).toBeGreaterThanOrEqual(90)
+
+    // No Rap/R&B dominance in Global Top Hits
+    expect(hiphopTracks.length / GLOBAL_PREHYDRATED_TRACKS.length).toBeLessThanOrEqual(0.27)
+
+    // Genre purity checks: rock/k-pop artists never leak into EDM, pop artists never leak into Rock, no Holiday spam
+    expect(edmTracks.some((t) => /arctic monkeys|the strokes|stray kids|deftones/i.test(t.artist))).toBe(false)
+    expect(rockTracks.some((t) => /billie eilish|taylor swift|lana del rey|mf doom/i.test(t.artist))).toBe(false)
+    expect(hiphopTracks.some((t) => /deftones/i.test(t.artist))).toBe(false)
+    expect(GLOBAL_PREHYDRATED_TRACKS.some((t) => /holiday|christmas/i.test(t.primaryGenre))).toBe(false)
 
     // Verify minimum cooldown gap >= floor(N / 2) + 1 across cycle boundaries AND exact bijection per cycle
     for (const poolSize of [2, 3, 5, 10, 24, 25, 40]) {
