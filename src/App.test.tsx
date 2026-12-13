@@ -249,4 +249,32 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     expect(screen.queryByText('@alex')).not.toBeInTheDocument()
     expect(screen.getByText('@sjoerd')).toBeInTheDocument()
   })
+
+  it('reveals the track inline and opens Results when giving up', async () => {
+    const singleLobby: ChallengePayload = {
+      version: 1,
+      name: 'Give Up Test',
+      seed: 123,
+      period: 'weeks12',
+      cutoffTs: 1796601600,
+      users: ['alice'],
+      tracks: [{ id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b1 }],
+    }
+    window.history.replaceState(null, '', `/#c=${encodeChallenge(singleLobby)}`)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Skip/i })).toBeInTheDocument()
+    })
+
+    for (let i = 0; i < 4; i++) {
+      fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Give Up$/i }))
+
+    // Results modal opens immediately AND inline reveal card shows the track
+    expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+    expect(screen.getByLabelText('Answer reveal')).toHaveTextContent('Die With A Smile')
+    expect(screen.getByLabelText('Answer reveal')).toHaveTextContent('Lady Gaga & Bruno Mars')
+  })
 })

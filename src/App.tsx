@@ -531,8 +531,9 @@ export function App() {
 
     if (outcome === 'won') {
       showToast('Nice ear!')
+      window.setTimeout(() => setResultsModalOpen(true), 350)
     } else if (outcome === 'lost') {
-      showToast(`It was ${targetTrack.title} - ${targetTrack.artist}`)
+      setResultsModalOpen(true)
     } else if (status === 'yellow') {
       showToast('Artist overlap! Keep going.')
     }
@@ -565,7 +566,7 @@ export function App() {
     persistRound(nextRound)
 
     if (outcome === 'lost') {
-      showToast(`It was ${targetTrack.title} - ${targetTrack.artist}`)
+      setResultsModalOpen(true)
     }
   }
 
@@ -824,6 +825,30 @@ export function App() {
               </div>
             ) : (
               <>
+                {currentRoundState.outcome === 'lost' && (
+                  <div className="lost-reveal-card" aria-label="Answer reveal">
+                    {targetTrack.artworkUrl ? (
+                      <img src={targetTrack.artworkUrl} alt={targetTrack.title} className="lost-reveal-art" />
+                    ) : (
+                      <div className="lost-reveal-art" />
+                    )}
+                    <div className="lost-reveal-info">
+                      <div className="lost-reveal-eyebrow">The song was</div>
+                      <div className="lost-reveal-title">{targetTrack.title}</div>
+                      <div className="lost-reveal-artist">{targetTrack.artist}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`play-circle-btn${audio.isPlaying ? ' playing' : ''}`}
+                      style={{ width: 38, height: 38, flexShrink: 0 }}
+                      aria-label={audio.isPlaying ? 'Pause song' : 'Play song'}
+                      onClick={() => audio.toggle(30)}
+                    >
+                      {audio.isPlaying ? <Pause size={16} /> : <Play size={16} style={{ marginLeft: 2 }} />}
+                    </button>
+                  </div>
+                )}
+
                 <div className="action-buttons-row">
                   <button type="button" className="action-btn primary" onClick={() => void handleShareResult()}>
                     {copiedShare ? 'Copied!' : 'Share'}
