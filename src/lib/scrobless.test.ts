@@ -11,6 +11,7 @@ import {
   getLastCompletedWeekCutoffTs,
 } from './magicLink'
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
+import { parsePeopleInput } from './sources'
 import type { ChallengePayload, Track } from '../types'
 
 describe('artistMatch & Songless evaluation rules', () => {
@@ -210,5 +211,22 @@ describe('Last.fm parsing & genre classification', () => {
     expect(classifyGenreMask('Alternative', ['indie rock']) & GENRE_BITS.rock).toBeTruthy()
     expect(classifyGenreMask('Hip-Hop/Rap', ['rap']) & GENRE_BITS.hiphop).toBeTruthy()
     expect(classifyGenreMask('Pop', ['synthpop']) & GENRE_BITS.pop).toBeTruthy()
+  })
+
+  it('parses stats.fm, ListenBrainz, and artist inputs cleanly without API keys', () => {
+    expect(parsePeopleInput('sjoerd, https://stats.fm/alex @henry', 'statsfm')).toEqual([
+      'sjoerd',
+      'alex',
+      'henry',
+    ])
+    expect(parsePeopleInput('https://listenbrainz.org/user/rob, alice', 'listenbrainz')).toEqual([
+      'rob',
+      'alice',
+    ])
+    expect(parsePeopleInput('Kendrick Lamar, Radiohead\nDaft Punk', 'artists')).toEqual([
+      'Kendrick Lamar',
+      'Radiohead',
+      'Daft Punk',
+    ])
   })
 })

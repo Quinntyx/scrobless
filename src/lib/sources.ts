@@ -1,0 +1,522 @@
+import type { ChallengePayload, CompactTrack } from '../types'
+import { extractArtists, normalizeArtistToken, normalizeTrackTitle } from './artistMatch'
+import { classifyGenreMask } from './genres'
+import { hydrateCompactTracks, resolveTrackOnItunes, scoreItunesCandidate } from './itunes'
+import { buildChallengeFromCandidates, fetchGroupScrobbles, type AggregatedScrobbleTrack } from './lastfm'
+import { getLastCompletedWeekCutoffTs } from './magicLink'
+import { generateChallengeSeed } from './prng'
+
+export type GroupSourceKind = 'statsfm' | 'listenbrainz' | 'artists' | 'lastfm'
+
+export interface SimpleProgress {
+  message: string
+  pct: number
+}
+
+export function getBundledLastfmApiKey(): string {
+  return ((import.meta.env.VITE_LASTFM_API_KEY as string | undefined) || '').trim()
+}
+
+/**
+ * Parses a simple list of usernames, profile URLs (stats.fm, listenbrainz, last.fm),
+ * or comma/newline-separated artist names.
+ */
+export function parsePeopleInput(raw: string, kind: GroupSourceKind): string[] {
+  if (kind === 'artists') {
+    const items = raw
+      .split(/[\n,;]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const item of items) {
+      const k = item.toLowerCase()
+      if (seen.has(k)) continue
+      seen.add(k)
+      out.push(item)
+      if (out.length >= 16) break
+    }
+    return out
+  }
+
+  const tokens = raw
+    .split(/[\n,;\s]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const token of tokens) {
+    let cleaned = token.replace(/^@/, '')
+    const urlMatch = cleaned.match(
+      /(?:stats\.fm|listenbrainz\.org\/user|last\.fm\/user)\/([^/?#]+)/i,
+    )
+    if (urlMatch?.[1]) {
+      cleaned = decodeURIComponent(urlMatch[1])
+    }
+    const key = cleaned.toLowerCase()
+    if (!cleaned || seen.has(key)) continue
+    seen.add(key)
+    out.push(cleaned)
+    if (out.length >= 16) break
+  }
+  return out
+}
+
+interface StatsFmTrackItem {
+  streams?: number
+  track?: {
+    name?: string
+    artists?: Array<{ name?: string }>
+    externalIds?: { appleMusic?: string[] }
+    appleMusicPreview?: string | null
+  }
+}
+
+interface StatsFmArtistItem {
+  artist?: {
+    name?: string
+    genres?: string[]
+  }
+}
+
+async function fetchStatsFmJson<T>(url: string): Promise<T> {
+  const res = await fetch(url)
+  if (!res.ok) {
+    throw new Error(`Could not load stats.fm profile (${res.status})`)
+  }
+  return (await res.json()) as T
+}
+
+async function fetchStatsFmUserTracks(
+  username: string,
+  cutoffMs: number,
+): Promise<{ items: StatsFmTrackItem[]; artistGenres: Map<string, string[]> }> {
+  const encoded = encodeURIComponent(username)
+  const ninetyDaysMs = 90 * 24 * 60 * 60 * 1000
+  const afterMs = cutoffMs - ninetyDaysMs
+
+  // Prefer historical window strictly ending at last completed Sunday UTC;
+  // seamlessly fall back to range=months / lifetime for free or sparser accounts.
+  const urls = [
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?after=${afterMs}&before=${cutoffMs}&limit=60`,
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=months&limit=60`,
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=lifetime&limit=60`,
+  ]
+
+  let items: StatsFmTrackItem[] = []
+  let lastErr: Error | null = null
+  for (const url of urls) {
+    try {
+      const data = await fetchStatsFmJson<{ items?: StatsFmTrackItem[] }>(url)
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        items = data.items
+        break
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err))
+    }
+  }
+
+  if (items.length === 0 && lastErr) {
+    throw new Error(`Couldn't find public stats.fm history for "${username}". Make sure their profile & top tracks are public.`)
+  }
+
+  // Opportunistically fetch top artists for richer genre tags
+  const artistGenres = new Map<string, string[]>()
+  try {
+    const artistData = await fetchStatsFmJson<{ items?: StatsFmArtistItem[] }>(
+      `https://api.stats.fm/api/v1/users/${encoded}/top/artists?range=months&limit=50`,
+    )
+    for (const entry of artistData.items ?? []) {
+      const name = entry.artist?.name
+      const genres = entry.artist?.genres ?? []
+      if (name && genres.length > 0) {
+        artistGenres.set(normalizeArtistToken(name), genres)
+      }
+    }
+  } catch {
+    // Genres will still be classified via iTunes primaryGenreName
+  }
+
+  return { items, artistGenres }
+}
+
+export async function buildStatsFmGroup(options: {
+  name: string
+  users: string[]
+  onProgress?: (p: SimpleProgress) => void
+}): Promise<ChallengePayload> {
+  const { name, users, onProgress } = options
+  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const cutoffMs = cutoffTs * 1000
+  const targetPoolSize = 100
+
+  interface CandidateWithDirectId {
+    artist: string
+    title: string
+    playcount: number
+    listenerMask: number
+    listenerCount: number
+    appleMusicId: number | null
+    tags: string[]
+  }
+
+  const merged = new Map<string, CandidateWithDirectId>()
+  const allArtistGenres = new Map<string, string[]>()
+
+  for (let i = 0; i < users.length; i++) {
+    const username = users[i]
+    onProgress?.({
+      message: `Loading ${username}'s listening history...`,
+      pct: Math.round(((i + 0.3) / (users.length + 1)) * 70),
+    })
+
+    const { items, artistGenres } = await fetchStatsFmUserTracks(username, cutoffMs)
+    for (const [k, v] of artistGenres.entries()) {
+      const prev = allArtistGenres.get(k) ?? []
+      allArtistGenres.set(k, Array.from(new Set([...prev, ...v])))
+    }
+
+    const bit = 1 << i
+    for (const row of items) {
+      const t = row.track
+      if (!t?.name || !t.artists || t.artists.length === 0) continue
+      const artistStr = t.artists.map((a) => a.name).filter(Boolean).join(', ')
+      if (!artistStr) continue
+
+      const key = `${normalizeArtistToken(artistStr)}|${normalizeTrackTitle(t.name)}`
+      const rawAppleId = t.externalIds?.appleMusic?.[0]
+      const appleMusicId = rawAppleId && /^\d+$/.test(rawAppleId) ? Number(rawAppleId) : null
+      const plays = Math.max(1, row.streams ?? 1)
+
+      const existing = merged.get(key)
+      if (existing) {
+        existing.playcount += plays
+        if ((existing.listenerMask & bit) === 0) {
+          existing.listenerMask |= bit
+          existing.listenerCount += 1
+        }
+        if (!existing.appleMusicId && appleMusicId) {
+          existing.appleMusicId = appleMusicId
+        }
+      } else {
+        const primaryArtistKey = normalizeArtistToken(t.artists[0]?.name || artistStr)
+        merged.set(key, {
+          artist: artistStr,
+          title: t.name,
+          playcount: plays,
+          listenerMask: bit,
+          listenerCount: 1,
+          appleMusicId,
+          tags: allArtistGenres.get(primaryArtistKey) ?? [],
+        })
+      }
+    }
+  }
+
+  if (merged.size === 0) {
+    throw new Error('No public tracks found for those stats.fm accounts.')
+  }
+
+  // Rank shared tracks first, then plays, balanced across artists
+  const ranked = Array.from(merged.values()).sort((a, b) => {
+    const scoreA = a.listenerCount * 1000 + Math.min(a.playcount, 999)
+    const scoreB = b.listenerCount * 1000 + Math.min(b.playcount, 999)
+    if (scoreB !== scoreA) return scoreB - scoreA
+    return `${a.artist}|${a.title}`.localeCompare(`${b.artist}|${b.title}`)
+  })
+
+  const artistCounts = new Map<string, number>()
+  const selected: CandidateWithDirectId[] = []
+  const maxPerArtist = 6
+  for (const item of ranked) {
+    const firstArtist = extractArtists(item.artist, item.title)[0] || normalizeArtistToken(item.artist)
+    const c = artistCounts.get(firstArtist) ?? 0
+    if (c >= maxPerArtist) continue
+    artistCounts.set(firstArtist, c + 1)
+    selected.push(item)
+    if (selected.length >= targetPoolSize + 25) break
+  }
+
+  // Fast path: tracks with Apple Music IDs directly from stats.fm resolve in 1 batch lookup!
+  onProgress?.({ message: 'Preparing audio previews & genres...', pct: 76 })
+
+  const directItems = selected.filter((s) => s.appleMusicId !== null)
+  const fallbackItems = selected.filter((s) => s.appleMusicId === null)
+
+  const compactMap = new Map<number, CompactTrack>()
+
+  if (directItems.length > 0) {
+    const prelimCompact: CompactTrack[] = directItems.map((d) => ({
+      id: d.appleMusicId!,
+      genreMask: 0,
+      listenerMask: d.listenerMask,
+    }))
+    const hydrated = await hydrateCompactTracks(prelimCompact, users)
+    const tagById = new Map<number, string[]>()
+    for (const d of directItems) {
+      if (d.appleMusicId) {
+        const primaryArtistKey = normalizeArtistToken(d.artist.split(',')[0] || d.artist)
+        tagById.set(d.appleMusicId, d.tags.length > 0 ? d.tags : allArtistGenres.get(primaryArtistKey) ?? [])
+      }
+    }
+    for (const h of hydrated) {
+      if (compactMap.size >= targetPoolSize) break
+      compactMap.set(h.id, {
+        id: h.id,
+        genreMask: classifyGenreMask(h.primaryGenre, tagById.get(h.id) ?? []),
+        listenerMask: h.listenerMask,
+      })
+    }
+  }
+
+  // Fill any remaining slots for tracks without Apple Music IDs via iTunes Search
+  for (let i = 0; i < fallbackItems.length && compactMap.size < targetPoolSize; i++) {
+    const cand = fallbackItems[i]
+    const res = await resolveTrackOnItunes(cand.artist, cand.title, cand.tags)
+    if (res && !compactMap.has(res.cached.id)) {
+      compactMap.set(res.cached.id, {
+        id: res.cached.id,
+        genreMask: res.genreMask,
+        listenerMask: cand.listenerMask,
+      })
+    }
+    onProgress?.({
+      message: `Matching songs (${compactMap.size} ready)...`,
+      pct: 80 + Math.round(((i + 1) / Math.max(1, fallbackItems.length)) * 18),
+    })
+  }
+
+  const tracks = Array.from(compactMap.values()).sort((a, b) => a.id - b.id)
+  if (tracks.length === 0) {
+    throw new Error('Could not find playable previews for those tracks.')
+  }
+
+  onProgress?.({ message: 'Ready!', pct: 100 })
+
+  return {
+    version: 1,
+    name: name.trim() || users.join(' + '),
+    seed: generateChallengeSeed(),
+    period: 'weeks12',
+    cutoffTs,
+    users,
+    tracks,
+  }
+}
+
+export async function buildListenBrainzGroup(options: {
+  name: string
+  users: string[]
+  onProgress?: (p: SimpleProgress) => void
+}): Promise<ChallengePayload> {
+  const { name, users, onProgress } = options
+  const cutoffTs = getLastCompletedWeekCutoffTs()
+
+  interface LbRecording {
+    artist_name?: string
+    track_name?: string
+    listen_count?: number
+  }
+  interface LbResponse {
+    payload?: {
+      recordings?: LbRecording[]
+    }
+  }
+
+  const merged = new Map<string, AggregatedScrobbleTrack>()
+  for (let i = 0; i < users.length; i++) {
+    const username = users[i]
+    onProgress?.({
+      message: `Loading ${username} from ListenBrainz...`,
+      pct: Math.round(((i + 0.5) / (users.length + 1)) * 40),
+    })
+
+    let recs: LbRecording[] = []
+    for (const range of ['half_yearly', 'all_time']) {
+      const res = await fetch(
+        `https://api.listenbrainz.org/1/stats/user/${encodeURIComponent(username)}/recordings?range=${range}&count=50`,
+      )
+      if (res.status === 404) {
+        throw new Error(`Couldn't find ListenBrainz user "${username}".`)
+      }
+      if (res.ok) {
+        const data = (await res.json()) as LbResponse
+        if (data.payload?.recordings && data.payload.recordings.length > 0) {
+          recs = data.payload.recordings
+          break
+        }
+      }
+    }
+
+    const bit = 1 << i
+    for (const r of recs) {
+      const artist = (r.artist_name || '').trim()
+      const title = (r.track_name || '').trim()
+      if (!artist || !title) continue
+      const key = `${normalizeArtistToken(artist)}|${normalizeTrackTitle(title)}`
+      const plays = Math.max(1, r.listen_count ?? 1)
+      const existing = merged.get(key)
+      if (existing) {
+        existing.playcount += plays
+        if ((existing.listenerMask & bit) === 0) {
+          existing.listenerMask |= bit
+          existing.listenerCount += 1
+        }
+      } else {
+        merged.set(key, {
+          artist,
+          title,
+          playcount: plays,
+          listenerMask: bit,
+          listenerCount: 1,
+          tags: [],
+        })
+      }
+    }
+  }
+
+  const candidates = Array.from(merged.values()).sort(
+    (a, b) => b.listenerCount * 1000 + b.playcount - (a.listenerCount * 1000 + a.playcount),
+  )
+
+  if (candidates.length === 0) {
+    throw new Error('No public ListenBrainz stats found for those usernames.')
+  }
+
+  return buildChallengeFromCandidates({
+    name: name.trim() || users.join(' + '),
+    users,
+    period: 'weeks12',
+    cutoffTs,
+    candidates,
+    maxResolved: 80,
+    onProgress: (u) => {
+      const ratio = u.total > 0 ? u.completed / u.total : 1
+      onProgress?.({ message: u.message, pct: 40 + Math.round(ratio * 60) })
+    },
+  })
+}
+
+export async function buildArtistsGroup(options: {
+  name: string
+  artists: string[]
+  onProgress?: (p: SimpleProgress) => void
+}): Promise<ChallengePayload> {
+  const { name, artists, onProgress } = options
+  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const perArtist = Math.max(5, Math.min(12, Math.ceil(90 / Math.max(1, artists.length))))
+
+  const compactMap = new Map<number, CompactTrack>()
+
+  for (let i = 0; i < artists.length; i++) {
+    const artist = artists[i]
+    onProgress?.({
+      message: `Finding top songs for ${artist}...`,
+      pct: Math.round(((i + 0.5) / artists.length) * 90),
+    })
+
+    const params = new URLSearchParams({
+      term: artist,
+      entity: 'song',
+      attribute: 'artistTerm',
+      limit: '25',
+    })
+    const res = await fetch(`https://itunes.apple.com/search?${params.toString()}`)
+    if (!res.ok) continue
+    const data = (await res.json()) as {
+      results?: Array<{
+        trackId?: number
+        trackName?: string
+        artistName?: string
+        previewUrl?: string
+        primaryGenreName?: string
+      }>
+    }
+
+    const seenTitles = new Set<string>()
+    let added = 0
+    for (const r of data.results ?? []) {
+      if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) continue
+      // Reuse spam/artist check
+      const score = scoreItunesCandidate(r, artist, r.trackName)
+      if (score < 60) continue
+      const normTitle = normalizeTrackTitle(r.trackName)
+      if (seenTitles.has(normTitle) || compactMap.has(r.trackId)) continue
+      seenTitles.add(normTitle)
+      compactMap.set(r.trackId, {
+        id: r.trackId,
+        genreMask: classifyGenreMask(r.primaryGenreName || 'Pop', []),
+        listenerMask: 1 << i,
+      })
+      added++
+      if (added >= perArtist) break
+    }
+  }
+
+  const tracks = Array.from(compactMap.values()).sort((a, b) => a.id - b.id)
+  if (tracks.length === 0) {
+    throw new Error('Could not find songs for those artists. Check spelling and try again.')
+  }
+
+  onProgress?.({ message: 'Ready!', pct: 100 })
+
+  return {
+    version: 1,
+    name: name.trim() || artists.slice(0, 3).join(', '),
+    seed: generateChallengeSeed(),
+    period: 'overall',
+    cutoffTs,
+    users: artists,
+    tracks,
+  }
+}
+
+export async function buildGroupFromSource(options: {
+  source: GroupSourceKind
+  name: string
+  entries: string[]
+  onProgress?: (p: SimpleProgress) => void
+}): Promise<ChallengePayload> {
+  const { source, name, entries, onProgress } = options
+
+  if (source === 'statsfm') {
+    return buildStatsFmGroup({ name, users: entries, onProgress })
+  }
+  if (source === 'listenbrainz') {
+    return buildListenBrainzGroup({ name, users: entries, onProgress })
+  }
+  if (source === 'artists') {
+    return buildArtistsGroup({ name, artists: entries, onProgress })
+  }
+
+  const apiKey = getBundledLastfmApiKey()
+  if (!apiKey) {
+    throw new Error('Last.fm requires a site API key. Use stats.fm, ListenBrainz, or Artists instead.')
+  }
+  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const { tracks: candidates, cutoffTs: usedCutoff } = await fetchGroupScrobbles({
+    users: entries,
+    period: 'weeks12',
+    cutoffTs,
+    apiKey,
+    maxCandidates: 130,
+    onProgress: (u) => {
+      const ratio = u.total > 0 ? u.completed / u.total : 1
+      onProgress?.({ message: u.message, pct: Math.round(ratio * 50) })
+    },
+  })
+  return buildChallengeFromCandidates({
+    name,
+    users: entries,
+    period: 'weeks12',
+    cutoffTs: usedCutoff,
+    candidates,
+    maxResolved: 100,
+    onProgress: (u) => {
+      const ratio = u.total > 0 ? u.completed / u.total : 1
+      onProgress?.({ message: u.message, pct: 50 + Math.round(ratio * 50) })
+    },
+  })
+}

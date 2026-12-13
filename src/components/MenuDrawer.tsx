@@ -1,6 +1,5 @@
 import { Check, Copy, Plus, RotateCcw, Trash2, Users, X } from 'lucide-react'
 import type { ChallengePayload, JoinedLobby } from '../types'
-import { formatCutoffDate } from '../lib/magicLink'
 
 interface MenuDrawerProps {
   currentChallenge: ChallengePayload
@@ -52,7 +51,7 @@ export function MenuDrawer({
           >
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{currentChallenge.name}</div>
             <div style={{ fontSize: '0.75rem', color: '#8b9197' }}>
-              {currentChallenge.tracks.length} tracks · Cutoff {formatCutoffDate(currentChallenge.cutoffTs)}
+              {currentChallenge.tracks.length} songs
             </div>
             {currentChallenge.users.length > 0 && (
               <div className="tag-row">
@@ -71,7 +70,7 @@ export function MenuDrawer({
                 onClick={onCopyMagicLink}
               >
                 {copiedLink ? <Check size={13} /> : <Copy size={13} />}
-                {copiedLink ? 'Copied Join Link!' : 'Copy Lobby Join Link'}
+                {copiedLink ? 'Copied!' : 'Copy Invite Link'}
               </button>
             </div>
           </div>
@@ -87,7 +86,7 @@ export function MenuDrawer({
               onOpenChallengeModal()
             }}
           >
-            <Plus size={14} /> Create New Lobby
+            <Plus size={14} /> New Group
           </button>
           <button
             type="button"

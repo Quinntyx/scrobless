@@ -22,8 +22,8 @@ export function BottomModeStrip({
   onCopyMagicLink,
 }: BottomModeStripProps) {
   const caption = isStarterMix
-    ? `STARTER MIX · ${trackCount} TRACKS · CLICK NEW CHALLENGE FOR YOUR LAST.FM GROUP`
-    : `${challengeName} · ${users.join(', ')} · ${trackCount} TRACKS`
+    ? `STARTER MIX · ${trackCount} SONGS · CLICK NEW GROUP TO ADD YOUR FRIENDS`
+    : `${challengeName} · ${users.join(', ')} · ${trackCount} SONGS`
 
   return (
     <section className="bottom-strip-section" aria-label="Game modes and challenge sharing">
@@ -32,9 +32,9 @@ export function BottomModeStrip({
           type="button"
           className="bottom-pill-card"
           onClick={onOpenChallengeModal}
-          title="Create a Last.fm group challenge"
+          title="Create a friend group"
         >
-          New Challenge
+          New Group
         </button>
 
         <button
@@ -50,9 +50,9 @@ export function BottomModeStrip({
           type="button"
           className="bottom-pill-card"
           onClick={onCopyMagicLink}
-          title="Copy shareable magic link for friends"
+          title="Copy invite link for friends"
         >
-          Magic Link
+          Invite Link
         </button>
       </div>
 
