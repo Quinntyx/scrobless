@@ -59,6 +59,7 @@ import { PreviousDaysBar } from './components/PreviousDaysBar'
 import { BottomModeStrip } from './components/BottomModeStrip'
 import { ChallengeModal } from './components/ChallengeModal'
 import { ResultsModal } from './components/ResultsModal'
+import { StatsModal } from './components/StatsModal'
 import { HelpModal } from './components/HelpModal'
 import { MenuDrawer } from './components/MenuDrawer'
 
@@ -92,6 +93,10 @@ function buildShareText(params: {
   return `${header}\n${icon} ${filled.join('')}\n${params.siteUrl}`
 }
 
+function modeFromPathname(pathname: string): GameMode {
+  return pathname.replace(/\/+$/, '').endsWith('/unlimited') ? 'endless' : 'daily'
+}
+
 function liveLobbyId(config: LiveLobbyConfig): string {
   return `live_${fnv1a32(`${config.seed}|${config.cutoffTs}|${config.weeks}|${config.users.join(',')}`).toString(36)}`
 }
@@ -115,8 +120,28 @@ export function App() {
   const [liveBuildProgress, setLiveBuildProgress] = useState<BuildProgressUpdate | null>(null)
 
   const [genre, setGenre] = useState<GenreKey>('top')
-  const [mode, setMode] = useState<GameMode>('daily')
+  const [mode, setModeState] = useState<GameMode>(() => modeFromPathname(window.location.pathname))
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey)
+
+  const setMode = useCallback((next: GameMode | ((prev: GameMode) => GameMode)) => {
+    setModeState((prev) => {
+      const resolved = typeof next === 'function' ? next(prev) : next
+      const targetPath = resolved === 'endless' ? '/unlimited' : '/'
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState(null, '', `${targetPath}${window.location.search}`)
+      }
+      return resolved
+    })
+  }, [])
+
+  // Sync mode on browser Back/Forward navigation
+  useEffect(() => {
+    const onPopState = () => {
+      setModeState(modeFromPathname(window.location.pathname))
+    }
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
 
   const fingerprint = useMemo(() => getChallengeFingerprint(challenge), [challenge])
 
@@ -138,6 +163,7 @@ export function App() {
   // Modals & Drawer
   const [menuOpen, setMenuOpen] = useState(false)
   const [helpOpen, setHelpOpen] = useState(false)
+  const [statsOpen, setStatsOpen] = useState(false)
   const [challengeModalOpen, setChallengeModalOpen] = useState(false)
   const [resultsModalOpen, setResultsModalOpen] = useState(false)
 
@@ -583,8 +609,9 @@ export function App() {
   }
 
   const currentMagicUrl = useMemo(() => {
-    if (pendingLiveLobby) return buildLiveLobbyUrl(pendingLiveLobby)
-    return buildMagicUrl(challenge)
+    const rootUrl = `${window.location.origin}/`
+    if (pendingLiveLobby) return buildLiveLobbyUrl(pendingLiveLobby, rootUrl)
+    return buildMagicUrl(challenge, rootUrl)
   }, [challenge, pendingLiveLobby])
 
   const handleCopyMagicLink = async () => {
@@ -600,7 +627,7 @@ export function App() {
 
   const handleShareResult = async () => {
     if (currentRoundState.outcome === 'playing') return
-    const siteUrl = `${window.location.origin}${window.location.pathname === '/' ? '' : window.location.pathname}`
+    const siteUrl = mode === 'endless' ? `${window.location.origin}/unlimited` : window.location.origin
     const text = buildShareText({
       challengeName: challenge.name,
       mode,
@@ -671,13 +698,13 @@ export function App() {
       if (e.code !== 'Space') return
       const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') return
-      if (challengeModalOpen || helpOpen || menuOpen) return
+      if (challengeModalOpen || helpOpen || statsOpen || menuOpen) return
       e.preventDefault()
       audio.toggle(unlockedSeconds)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [audio, unlockedSeconds, challengeModalOpen, helpOpen, menuOpen])
+  }, [audio, unlockedSeconds, challengeModalOpen, helpOpen, statsOpen, menuOpen])
 
   const nextSkipLabel = useMemo(() => {
     const idx = currentRoundState.guesses.length
@@ -692,6 +719,7 @@ export function App() {
         isStarterMix={isStarterMix}
         onOpenMenu={() => setMenuOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
+        onOpenStats={() => setStatsOpen(true)}
         onToggleArchiveFocus={() => {
           setMode('daily')
           setSelectedDateKey(todayKey)
@@ -850,7 +878,11 @@ export function App() {
                 )}
 
                 <div className="action-buttons-row">
-                  <button type="button" className="action-btn primary" onClick={() => void handleShareResult()}>
+                  <button
+                    type="button"
+                    className={`action-btn ${currentRoundState.outcome === 'lost' ? 'danger' : 'primary'}`}
+                    onClick={() => void handleShareResult()}
+                  >
                     {copiedShare ? 'Copied!' : 'Share'}
                   </button>
                   <button
@@ -927,12 +959,23 @@ export function App() {
           dateKey={activeDateKey}
           endlessRound={selectedEndlessRound}
           challengeName={challenge.name}
+          challengeFingerprint={fingerprint}
           isPlayingFull={audio.isPlaying}
+          currentTime={audio.currentTime}
           copied={copiedShare}
           onToggleFullPreview={() => audio.toggle(30)}
           onShare={() => void handleShareResult()}
           onNextEndless={mode === 'endless' ? handleAdvanceEndless : undefined}
           onClose={() => setResultsModalOpen(false)}
+        />
+      )}
+
+      {statsOpen && (
+        <StatsModal
+          activeFingerprint={fingerprint}
+          activeName={challenge.name}
+          joinedLobbies={joinedLobbies}
+          onClose={() => setStatsOpen(false)}
         />
       )}
 
@@ -947,9 +990,10 @@ export function App() {
         onClose={() => setMenuOpen(false)}
         onSelectMode={(nextMode) => setMode(nextMode)}
         onOpenChallengeModal={() => setChallengeModalOpen(true)}
+        onOpenStats={() => setStatsOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
         onCopyLobbyLink={(lobby) => {
-          const url = `${window.location.origin}${window.location.pathname}${lobby.joinHash}`
+          const url = `${window.location.origin}/${lobby.joinHash}`
           void navigator.clipboard.writeText(url).then(() => {
             setCopiedLobbyId(lobby.id)
             showToast('Invite link copied!')

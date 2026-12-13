@@ -209,8 +209,9 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     expect(screen.getByRole('button', { name: /^Share$/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Results$/i })).toBeInTheDocument()
 
-    // Switch to Unlimited Mode and jump to round #3; reload must keep round #3 synced
+    // Switch to Unlimited Mode -> URL updates to /unlimited and reload stays in Unlimited Mode on round #3
     fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    expect(window.location.pathname).toBe('/unlimited')
     const round3Btn = await screen.findByTitle('Endless Round #3')
     fireEvent.click(round3Btn)
     expect(document.cookie).toContain('scrobless_endless_sync=')
@@ -218,11 +219,8 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     cleanup()
     render(<App />)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Unlimited Mode/i })).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
-    await waitFor(() => {
       expect(screen.getByTitle('Endless Round #3')).toHaveClass('selected')
+      expect(screen.getByRole('button', { name: /Daily Challenge/i })).toBeInTheDocument()
     })
   })
 

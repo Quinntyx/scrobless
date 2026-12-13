@@ -1,9 +1,10 @@
-import { Calendar, HelpCircle, Menu, Users } from 'lucide-react'
+import { BarChart3, Calendar, HelpCircle, Menu, Users } from 'lucide-react'
 
 interface HeaderProps {
   isStarterMix: boolean
   onOpenMenu: () => void
   onOpenHelp: () => void
+  onOpenStats: () => void
   onToggleArchiveFocus: () => void
   onOpenChallengeModal: () => void
   onBrandClick: () => void
@@ -13,6 +14,7 @@ export function Header({
   isStarterMix,
   onOpenMenu,
   onOpenHelp,
+  onOpenStats,
   onToggleArchiveFocus,
   onOpenChallengeModal,
   onBrandClick,
@@ -46,6 +48,16 @@ export function Header({
           onClick={onOpenHelp}
         >
           <HelpCircle size={15} strokeWidth={2} />
+        </button>
+
+        <button
+          type="button"
+          className="circle-icon-btn"
+          aria-label="Your stats"
+          title="Stats"
+          onClick={onOpenStats}
+        >
+          <BarChart3 size={14} strokeWidth={2} />
         </button>
 
         <button

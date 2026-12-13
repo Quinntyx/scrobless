@@ -261,9 +261,7 @@ export function buildMagicUrl(payload: ChallengePayload, baseUrl?: string): stri
   const token = encodeChallenge(payload)
   const originAndPath =
     baseUrl ??
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}`
-      : 'https://scrobless.app/')
+    (typeof window !== 'undefined' ? `${window.location.origin}/` : 'https://scrobless.app/')
   return `${originAndPath}#${FROZEN_PREFIX}${token}`
 }
 
@@ -271,9 +269,7 @@ export function buildLiveLobbyUrl(config: LiveLobbyConfig, baseUrl?: string): st
   const token = encodeLiveLobby(config)
   const originAndPath =
     baseUrl ??
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}${window.location.pathname}`
-      : 'https://scrobless.app/')
+    (typeof window !== 'undefined' ? `${window.location.origin}/` : 'https://scrobless.app/')
   return `${originAndPath}#${LIVE_PREFIX}${token}`
 }
 

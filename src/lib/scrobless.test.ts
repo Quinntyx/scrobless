@@ -12,6 +12,8 @@ import {
 } from './magicLink'
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
 import { parsePeopleInput } from './sources'
+import { computePersonalStats } from './stats'
+import { saveDailyRound, saveEndlessProgress } from './storage'
 import type { ChallengePayload, Track } from '../types'
 
 describe('artistMatch & Songless evaluation rules', () => {
@@ -228,5 +230,66 @@ describe('Last.fm parsing & genre classification', () => {
       'Radiohead',
       'Daft Punk',
     ])
+  })
+})
+
+describe('personal stats aggregation', () => {
+  it('computes overall and per-group guess distributions from localStorage', () => {
+    window.localStorage.clear()
+
+    // Group A: 1 daily win in 2 tries, 1 endless win in 4 tries, 1 endless loss
+    saveDailyRound('ch_alpha', 'top', '2026-12-12', {
+      guesses: [
+        { status: 'skipped', label: 'Skipped' },
+        { status: 'green', label: 'Song A - Artist' },
+      ],
+      outcome: 'won',
+      targetTrackId: 1,
+    })
+    saveEndlessProgress('ch_alpha', 'top', '2026-12-12', {
+      currentRound: 2,
+      streak: 0,
+      bestStreak: 3,
+      rounds: {
+        1: {
+          guesses: [
+            { status: 'skipped', label: 'Skipped' },
+            { status: 'skipped', label: 'Skipped' },
+            { status: 'red', label: 'Wrong - Artist' },
+            { status: 'green', label: 'Song B - Artist' },
+          ],
+          outcome: 'won',
+          targetTrackId: 2,
+        },
+        2: {
+          guesses: Array.from({ length: 5 }, () => ({ status: 'skipped', label: 'Skipped' })),
+          outcome: 'lost',
+          targetTrackId: 3,
+        },
+      },
+    })
+
+    // Group B: 1 daily win in 1 try
+    saveDailyRound('ch_beta', 'pop', '2026-12-12', {
+      guesses: [{ status: 'green', label: 'Song C - Artist' }],
+      outcome: 'won',
+      targetTrackId: 4,
+    })
+
+    const alphaStats = computePersonalStats('ch_alpha')
+    expect(alphaStats.played).toBe(3)
+    expect(alphaStats.won).toBe(2)
+    expect(alphaStats.lost).toBe(1)
+    expect(alphaStats.winRate).toBe(67)
+    expect(alphaStats.averageGuesses).toBe(3)
+    expect(alphaStats.bestStreak).toBe(3)
+    expect(alphaStats.distribution).toEqual({ 1: 0, 2: 1, 3: 0, 4: 1, 5: 0, X: 1 })
+
+    const allStats = computePersonalStats()
+    expect(allStats.played).toBe(4)
+    expect(allStats.won).toBe(3)
+    expect(allStats.winRate).toBe(75)
+    expect(allStats.averageGuesses).toBe(2.3)
+    expect(allStats.distribution).toEqual({ 1: 1, 2: 1, 3: 0, 4: 1, 5: 0, X: 1 })
   })
 })

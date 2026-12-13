@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { Calendar, Check, Copy, HelpCircle, Infinity as InfinityIcon, Plus, Sparkles, Trash2, Users, X } from 'lucide-react'
+import { BarChart3, Calendar, Check, Copy, HelpCircle, Infinity as InfinityIcon, Plus, Sparkles, Trash2, Users, X } from 'lucide-react'
 import type { GameMode, JoinedLobby } from '../types'
 
 interface MenuDrawerProps {
@@ -11,6 +11,7 @@ interface MenuDrawerProps {
   onClose: () => void
   onSelectMode: (mode: GameMode) => void
   onOpenChallengeModal: () => void
+  onOpenStats: () => void
   onOpenHelp: () => void
   onCopyLobbyLink: (lobby: JoinedLobby) => void
   onSelectLobby: (lobby: JoinedLobby) => void
@@ -27,6 +28,7 @@ export function MenuDrawer({
   onClose,
   onSelectMode,
   onOpenChallengeModal,
+  onOpenStats,
   onOpenHelp,
   onCopyLobbyLink,
   onSelectLobby,
@@ -173,6 +175,17 @@ export function MenuDrawer({
         </div>
 
         <div className="drawer-footer">
+          <button
+            type="button"
+            className="drawer-nav-row"
+            onClick={() => {
+              onClose()
+              onOpenStats()
+            }}
+          >
+            <BarChart3 size={15} />
+            <span>Stats</span>
+          </button>
           <button
             type="button"
             className="drawer-nav-row"
