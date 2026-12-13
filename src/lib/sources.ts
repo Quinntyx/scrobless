@@ -18,46 +18,39 @@ export function getBundledLastfmApiKey(): string {
 }
 
 /**
- * Parses a simple list of usernames, profile URLs (stats.fm, listenbrainz, last.fm),
- * or comma/newline-separated artist names.
+ * Cleans a single username, profile URL (stats.fm, listenbrainz, last.fm), or artist name.
+ */
+export function normalizeSingleEntry(raw: string, kind: GroupSourceKind): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  if (kind === 'artists') return trimmed
+
+  let cleaned = trimmed.replace(/^@/, '')
+  const urlMatch = cleaned.match(
+    /(?:stats\.fm|listenbrainz\.org\/user|last\.fm\/user)\/([^/?#]+)/i,
+  )
+  if (urlMatch?.[1]) {
+    cleaned = decodeURIComponent(urlMatch[1])
+  }
+  return cleaned.trim()
+}
+
+/**
+ * Parses a newline-delimited list of usernames, profile URLs, or artist names.
  */
 export function parsePeopleInput(raw: string, kind: GroupSourceKind): string[] {
-  if (kind === 'artists') {
-    const items = raw
-      .split(/[\n,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    const seen = new Set<string>()
-    const out: string[] = []
-    for (const item of items) {
-      const k = item.toLowerCase()
-      if (seen.has(k)) continue
-      seen.add(k)
-      out.push(item)
-      if (out.length >= 16) break
-    }
-    return out
-  }
-
-  const tokens = raw
-    .split(/[\n,;\s]+/)
-    .map((s) => s.trim())
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => normalizeSingleEntry(line, kind))
     .filter(Boolean)
 
   const seen = new Set<string>()
   const out: string[] = []
-  for (const token of tokens) {
-    let cleaned = token.replace(/^@/, '')
-    const urlMatch = cleaned.match(
-      /(?:stats\.fm|listenbrainz\.org\/user|last\.fm\/user)\/([^/?#]+)/i,
-    )
-    if (urlMatch?.[1]) {
-      cleaned = decodeURIComponent(urlMatch[1])
-    }
-    const key = cleaned.toLowerCase()
-    if (!cleaned || seen.has(key)) continue
+  for (const item of lines) {
+    const key = item.toLowerCase()
+    if (seen.has(key)) continue
     seen.add(key)
-    out.push(cleaned)
+    out.push(item)
     if (out.length >= 16) break
   }
   return out

@@ -213,18 +213,18 @@ describe('Last.fm parsing & genre classification', () => {
     expect(classifyGenreMask('Pop', ['synthpop']) & GENRE_BITS.pop).toBeTruthy()
   })
 
-  it('parses stats.fm, ListenBrainz, and artist inputs cleanly without API keys', () => {
-    expect(parsePeopleInput('sjoerd, https://stats.fm/alex @henry', 'statsfm')).toEqual([
+  it('parses newline-delimited stats.fm, ListenBrainz, and artist inputs cleanly without API keys', () => {
+    expect(parsePeopleInput('sjoerd\nhttps://stats.fm/alex\n@henry', 'statsfm')).toEqual([
       'sjoerd',
       'alex',
       'henry',
     ])
-    expect(parsePeopleInput('https://listenbrainz.org/user/rob, alice', 'listenbrainz')).toEqual([
+    expect(parsePeopleInput('https://listenbrainz.org/user/rob\nalice', 'listenbrainz')).toEqual([
       'rob',
       'alice',
     ])
-    expect(parsePeopleInput('Kendrick Lamar, Radiohead\nDaft Punk', 'artists')).toEqual([
-      'Kendrick Lamar',
+    expect(parsePeopleInput('Tyler, The Creator\nRadiohead\nDaft Punk', 'artists')).toEqual([
+      'Tyler, The Creator',
       'Radiohead',
       'Daft Punk',
     ])

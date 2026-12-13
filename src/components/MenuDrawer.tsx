@@ -50,9 +50,6 @@ export function MenuDrawer({
             }}
           >
             <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{currentChallenge.name}</div>
-            <div style={{ fontSize: '0.75rem', color: '#8b9197' }}>
-              {currentChallenge.tracks.length} songs
-            </div>
             {currentChallenge.users.length > 0 && (
               <div className="tag-row">
                 {currentChallenge.users.map((u) => (
@@ -124,7 +121,7 @@ export function MenuDrawer({
                     <Users size={13} /> {item.name}
                   </span>
                   <span style={{ fontSize: '0.72rem', color: '#8b9197' }}>
-                    {item.users.join(', ')} · {item.trackCount > 0 ? `${item.trackCount} tracks` : 'Live lobby'}
+                    {item.users.join(', ')}
                   </span>
                 </button>
                 <button

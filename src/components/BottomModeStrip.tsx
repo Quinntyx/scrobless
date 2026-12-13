@@ -15,15 +15,14 @@ export function BottomModeStrip({
   mode,
   challengeName,
   users,
-  trackCount,
   isStarterMix,
   onToggleMode,
   onOpenChallengeModal,
   onCopyMagicLink,
 }: BottomModeStripProps) {
   const caption = isStarterMix
-    ? `STARTER MIX · ${trackCount} SONGS · CLICK NEW GROUP TO ADD YOUR FRIENDS`
-    : `${challengeName} · ${users.join(', ')} · ${trackCount} SONGS`
+    ? 'STARTER MIX · CLICK NEW GROUP TO ADD YOUR FRIENDS'
+    : `${challengeName} · ${users.join(', ')}`
 
   return (
     <section className="bottom-strip-section" aria-label="Game modes and challenge sharing">

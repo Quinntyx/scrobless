@@ -1,10 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Loader2, Users, X } from 'lucide-react'
 import type { ChallengePayload } from '../types'
 import { buildMagicUrl } from '../lib/magicLink'
 import {
   buildGroupFromSource,
   getBundledLastfmApiKey,
+  normalizeSingleEntry,
   parsePeopleInput,
   type GroupSourceKind,
   type SimpleProgress,
@@ -25,20 +26,20 @@ const SOURCE_OPTIONS: Array<{
   {
     kind: 'statsfm',
     label: 'stats.fm',
-    fieldLabel: 'People (stats.fm usernames)',
-    placeholder: 'sjoerd, alex, henry',
+    fieldLabel: 'People',
+    placeholder: 'Type a username and press Enter...',
   },
   {
     kind: 'listenbrainz',
     label: 'ListenBrainz',
-    fieldLabel: 'People (ListenBrainz usernames)',
-    placeholder: 'rob, alice, bob',
+    fieldLabel: 'People',
+    placeholder: 'Type a username and press Enter...',
   },
   {
     kind: 'artists',
     label: 'Artists',
-    fieldLabel: 'Favorite artists',
-    placeholder: 'Kendrick Lamar, Radiohead, Daft Punk, Lady Gaga',
+    fieldLabel: 'Artists',
+    placeholder: 'Type an artist and press Enter...',
   },
 ]
 
@@ -54,8 +55,8 @@ export function ChallengeModal({
       {
         kind: 'lastfm' as const,
         label: 'Last.fm',
-        fieldLabel: 'People (Last.fm usernames)',
-        placeholder: 'alice, bob, charlie',
+        fieldLabel: 'People',
+        placeholder: 'Type a username and press Enter...',
       },
       ...SOURCE_OPTIONS,
     ]
@@ -63,24 +64,72 @@ export function ChallengeModal({
 
   const [source, setSource] = useState<GroupSourceKind>(hasBundledLastfm ? 'lastfm' : 'statsfm')
   const [name, setName] = useState('')
-  const [peopleText, setPeopleText] = useState(
-    currentChallenge.users[0]?.startsWith('demo_') ? '' : currentChallenge.users.join(', '),
+  const [chips, setChips] = useState<string[]>(() =>
+    currentChallenge.users[0]?.startsWith('demo_') ? [] : currentChallenge.users.slice(0, 16),
   )
+  const [draft, setDraft] = useState('')
 
   const [isBuilding, setIsBuilding] = useState(false)
   const [progress, setProgress] = useState<SimpleProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   const [createdUrl, setCreatedUrl] = useState<string | null>(null)
-  const [createdCount, setCreatedCount] = useState<number>(0)
   const [copied, setCopied] = useState(false)
 
+  const inputRef = useRef<HTMLInputElement | null>(null)
+
+  // Lock background page scrolling while modal is open so no outer scrollbar shows
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = prevOverflow
+    }
+  }, [])
+
   const activeSourceMeta = sources.find((s) => s.kind === source) ?? sources[0]
-  const parsedEntries = useMemo(() => parsePeopleInput(peopleText, source), [peopleText, source])
+
+  const addEntries = (rawEntries: string[]) => {
+    setChips((prev) => {
+      const existingLower = new Set(prev.map((c) => c.toLowerCase()))
+      const next = prev.slice()
+      for (const item of rawEntries) {
+        const cleaned = normalizeSingleEntry(item, source)
+        if (!cleaned) continue
+        const key = cleaned.toLowerCase()
+        if (existingLower.has(key)) continue
+        existingLower.add(key)
+        next.push(cleaned)
+        if (next.length >= 16) break
+      }
+      return next
+    })
+  }
+
+  const commitDraft = (): string[] => {
+    const pending = parsePeopleInput(draft, source)
+    if (pending.length === 0) return chips
+    const existingLower = new Set(chips.map((c) => c.toLowerCase()))
+    const merged = chips.slice()
+    for (const item of pending) {
+      if (!existingLower.has(item.toLowerCase()) && merged.length < 16) {
+        existingLower.add(item.toLowerCase())
+        merged.push(item)
+      }
+    }
+    setChips(merged)
+    setDraft('')
+    return merged
+  }
+
+  const removeChip = (idx: number) => {
+    setChips((prev) => prev.filter((_, i) => i !== idx))
+  }
 
   const handleCreate = async () => {
     setError(null)
-    if (parsedEntries.length === 0) {
+    const finalEntries = commitDraft()
+    if (finalEntries.length === 0) {
       setError(source === 'artists' ? 'Add at least one artist.' : 'Add at least one person.')
       return
     }
@@ -93,12 +142,11 @@ export function ChallengeModal({
       const payload = await buildGroupFromSource({
         source,
         name,
-        entries: parsedEntries,
+        entries: finalEntries,
         onProgress: setProgress,
       })
       const url = buildMagicUrl(payload)
       setCreatedUrl(url)
-      setCreatedCount(payload.tracks.length)
       onActivateChallenge(payload, url)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong creating the group.')
@@ -117,6 +165,8 @@ export function ChallengeModal({
       // Ignore clipboard failure
     }
   }
+
+  const canSubmit = chips.length > 0 || draft.trim().length > 0
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="New group" onClick={onClose}>
@@ -164,29 +214,66 @@ export function ChallengeModal({
         </div>
 
         <div className="field-group">
-          <label className="field-label" htmlFor="lastfm-users-input">
+          <label className="field-label" htmlFor="group-people-composer">
             <span>{activeSourceMeta.fieldLabel}</span>
-            {parsedEntries.length > 0 && (
-              <span style={{ color: '#8b9197', fontWeight: 500 }}>{parsedEntries.length}</span>
+            {chips.length > 0 && (
+              <span style={{ color: '#8b9197', fontWeight: 500 }}>{chips.length}</span>
             )}
           </label>
-          <textarea
-            id="lastfm-users-input"
-            className="text-area"
-            placeholder={activeSourceMeta.placeholder}
-            value={peopleText}
-            disabled={isBuilding}
-            onChange={(e) => setPeopleText(e.target.value)}
-          />
-          {parsedEntries.length > 0 && (
-            <div className="tag-row">
-              {parsedEntries.map((u) => (
-                <span key={u} className="tag-chip accent">
-                  {source === 'artists' ? u : `@${u}`}
-                </span>
-              ))}
-            </div>
-          )}
+
+          <div
+            className={`chip-composer${isBuilding ? ' disabled' : ''}`}
+            onClick={() => inputRef.current?.focus()}
+          >
+            {chips.map((item, idx) => (
+              <span key={`${item}-${idx}`} className="composer-chip">
+                <span>{source === 'artists' ? item : `@${item}`}</span>
+                {!isBuilding && (
+                  <button
+                    type="button"
+                    className="composer-chip-remove"
+                    aria-label={`Remove ${item}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      removeChip(idx)
+                    }}
+                  >
+                    <X size={11} />
+                  </button>
+                )}
+              </span>
+            ))}
+
+            <input
+              ref={inputRef}
+              id="group-people-composer"
+              type="text"
+              className="composer-inline-input"
+              placeholder={chips.length === 0 ? activeSourceMeta.placeholder : 'Add another...'}
+              value={draft}
+              disabled={isBuilding}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (draft.trim()) {
+                    addEntries(parsePeopleInput(draft, source))
+                    setDraft('')
+                  }
+                } else if (e.key === 'Backspace' && draft === '' && chips.length > 0) {
+                  e.preventDefault()
+                  removeChip(chips.length - 1)
+                }
+              }}
+              onPaste={(e) => {
+                const text = e.clipboardData.getData('text')
+                if (text.includes('\n')) {
+                  e.preventDefault()
+                  addEntries(parsePeopleInput(text, source))
+                }
+              }}
+            />
+          </div>
         </div>
 
         {error && (
@@ -221,7 +308,7 @@ export function ChallengeModal({
             type="button"
             className="action-btn primary"
             style={{ width: '100%' }}
-            disabled={isBuilding || parsedEntries.length === 0}
+            disabled={isBuilding || !canSubmit}
             onClick={() => void handleCreate()}
           >
             {isBuilding ? (
@@ -234,9 +321,7 @@ export function ChallengeModal({
           </button>
         ) : (
           <div className="magic-link-box" style={{ marginTop: 4 }}>
-            <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#ffffff' }}>
-              Group ready ({createdCount} songs)
-            </div>
+            <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#ffffff' }}>Group ready</div>
             <div style={{ fontSize: '0.76rem', color: '#8b9197' }}>
               Send this link to your friends — once they open it, the group stays saved in their browser.
             </div>

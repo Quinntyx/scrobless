@@ -195,4 +195,28 @@ describe('Scrobless UI & Lobby Join Flow', () => {
       expect(screen.getByTitle('Endless Round #3')).toHaveClass('selected')
     })
   })
+
+  it('replaces typed names with inline chips on Enter and removes with Backspace', async () => {
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^New Group$/i })).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: /^New Group$/i }))
+    const composer = screen.getByPlaceholderText(/Type a username and press Enter/i)
+
+    fireEvent.change(composer, { target: { value: 'sjoerd' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(screen.getByText('@sjoerd')).toBeInTheDocument()
+    expect(composer).toHaveValue('')
+
+    fireEvent.change(composer, { target: { value: 'alex' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(screen.getByText('@alex')).toBeInTheDocument()
+
+    // Backspace on empty composer removes last chip
+    fireEvent.keyDown(composer, { key: 'Backspace' })
+    expect(screen.queryByText('@alex')).not.toBeInTheDocument()
+    expect(screen.getByText('@sjoerd')).toBeInTheDocument()
+  })
 })
