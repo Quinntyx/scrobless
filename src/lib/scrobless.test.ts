@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { findLeadingSilenceOffset } from './audioSilence'
 import { evaluateGuess, extractArtists, normalizeTrackTitle } from './artistMatch'
 import { canonicalizeTag, classifyGenreMask, GENRE_BITS, selectDynamicCategories } from './genres'
 import { parseLastfmUsernames, parseManualOrCsvTracks } from './lastfm'
@@ -669,5 +670,40 @@ describe('dynamic statistical category generation & v2 magic links', () => {
         expectedArtist: 'Taylor Swift',
       }),
     ).toBe(false)
+  })
+
+  it('detects leading silence with a low threshold while preserving genuine fade-ins', () => {
+    const sr = 8000
+    const makeBuf = (seconds: number) => new Float32Array(sr * seconds)
+
+    // 1. Track starting immediately at t=0 -> no trim
+    const immediate = makeBuf(30)
+    immediate.fill(0.4)
+    expect(findLeadingSilenceOffset([immediate], sr)).toBe(0)
+
+    // 2. Dead digital silence for 1.57s (like AURORA - Awakening) -> trims to 1.55s (20ms attack cushion)
+    const leadingSilence = makeBuf(30)
+    for (let i = Math.floor(1.57 * sr); i < leadingSilence.length; i++) {
+      leadingSilence[i] = 0.25
+    }
+    expect(findLeadingSilenceOffset([leadingSilence], sr)).toBe(1.55)
+
+    // 3. Gentle fade-in starting from t=0 (ramps 0 -> 0.5 over 3s) crosses -52 dBFS at ~15ms -> preserved at 0
+    const fadeIn = makeBuf(30)
+    for (let i = 0; i < 3 * sr; i++) {
+      fadeIn[i] = (i / (3 * sr)) * 0.5
+    }
+    for (let i = 3 * sr; i < fadeIn.length; i++) fadeIn[i] = 0.5
+    expect(findLeadingSilenceOffset([fadeIn], sr)).toBe(0)
+
+    // 4. Stereo: silent left channel, right channel starts at 0.60s -> trims to 0.58s
+    const left = makeBuf(30)
+    const right = makeBuf(30)
+    for (let i = Math.floor(0.6 * sr); i < right.length; i++) right[i] = 0.1
+    expect(findLeadingSilenceOffset([left, right], sr)).toBe(0.58)
+
+    // 5. Completely silent buffer -> safely returns 0 instead of jumping into the clip
+    const allZero = makeBuf(30)
+    expect(findLeadingSilenceOffset([allZero], sr)).toBe(0)
   })
 })

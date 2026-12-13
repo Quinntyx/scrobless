@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { detectLeadingSilenceOffset, getCachedSilenceOffset } from '../lib/audioSilence'
 
 export interface AudioSnippetControls {
   isPlaying: boolean
@@ -13,7 +14,8 @@ export interface AudioSnippetControls {
 }
 
 /**
- * Plays an audio preview from t = 0 up to `limitSeconds`, stopping with
+ * Plays an audio preview from its first audible moment (skipping dead leading silence
+ * while preserving genuine fade-ins) up to `limitSeconds`, stopping with
  * requestAnimationFrame precision so even 0.1s and 0.5s snippets cut cleanly.
  * Calling `setLimit(nextSeconds)` while playing extends the stop boundary seamlessly
  * from the current playhead position without pausing or restarting.
@@ -22,6 +24,7 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const rafRef = useRef<number | null>(null)
   const limitRef = useRef<number>(0.1)
+  const startOffsetRef = useRef<number>(0)
   const startWallRef = useRef<number | null>(null)
 
   const [isPlaying, setIsPlaying] = useState(false)
@@ -43,7 +46,7 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
     if (audio) {
       audio.pause()
       try {
-        audio.currentTime = 0
+        audio.currentTime = startOffsetRef.current
       } catch {
         // Ignore if not seekable yet
       }
@@ -60,15 +63,35 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
   useEffect(() => {
     stop()
     setError(null)
+    startOffsetRef.current = previewUrl ? (getCachedSilenceOffset(previewUrl) ?? 0) : 0
 
     if (!previewUrl) {
       audioRef.current = null
       return
     }
 
+    let cancelled = false
     const audio = new Audio(previewUrl)
     audio.preload = 'auto'
     audioRef.current = audio
+
+    // Pre-analyze leading silence in the background so Play starts at the first audible moment
+    void detectLeadingSilenceOffset(previewUrl).then((offset) => {
+      if (cancelled || audioRef.current !== audio) return
+      startOffsetRef.current = offset
+      if (offset <= 0) return
+      try {
+        if (audio.paused && audio.currentTime < offset) {
+          audio.currentTime = offset
+        } else if (!audio.paused && audio.currentTime < offset) {
+          // User clicked Play before silence analysis completed; jump straight past the dead silence
+          audio.currentTime = offset
+          startWallRef.current = null
+        }
+      } catch {
+        // Ignore if metadata isn't seekable yet; play() will apply startOffsetRef on start
+      }
+    })
 
     const handleEnded = () => {
       cancelRaf()
@@ -89,6 +112,7 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
     audio.addEventListener('error', handleError)
 
     return () => {
+      cancelled = true
       cancelRaf()
       audio.pause()
       audio.removeEventListener('ended', handleEnded)
@@ -109,11 +133,13 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
       cancelRaf()
       setError(null)
       limitRef.current = limitSeconds
+      startWallRef.current = null
 
+      const initialOffset = startOffsetRef.current
       try {
-        audio.currentTime = 0
+        audio.currentTime = initialOffset
       } catch {
-        // Ignore
+        // Ignore if not seekable yet; re-applied on play resolution
       }
 
       setIsLoading(true)
@@ -126,19 +152,23 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
           return
         }
 
+        const offset = startOffsetRef.current
+        const audioElapsed = Math.max(0, a.currentTime - offset)
         const now = performance.now()
-        if (startWallRef.current === null && a.currentTime > 0) {
-          startWallRef.current = now - a.currentTime * 1000
+        // Anchor wall-clock interpolation only after playback genuinely advances past the
+        // start offset so seek/buffer priming never eats into a 0.1s snippet.
+        if (startWallRef.current === null && audioElapsed > 0.005) {
+          startWallRef.current = now - audioElapsed * 1000
         }
         const elapsed =
           startWallRef.current !== null
-            ? Math.max(a.currentTime, (now - startWallRef.current) / 1000)
-            : a.currentTime
+            ? Math.max(audioElapsed, (now - startWallRef.current) / 1000)
+            : audioElapsed
 
         if (elapsed >= limitRef.current) {
           a.pause()
           try {
-            a.currentTime = 0
+            a.currentTime = offset
           } catch {
             // Ignore
           }
@@ -156,7 +186,14 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
       if (playPromise && typeof playPromise.then === 'function') {
         playPromise
           .then(() => {
-            startWallRef.current = performance.now()
+            const a = audioRef.current
+            if (a && startOffsetRef.current > 0 && a.currentTime < startOffsetRef.current - 0.05) {
+              try {
+                a.currentTime = startOffsetRef.current
+              } catch {
+                // Ignore
+              }
+            }
             setIsLoading(false)
             setIsPlaying(true)
             setCurrentTime(0)
@@ -168,7 +205,6 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
             setError('Click play again to allow audio playback.')
           })
       } else {
-        startWallRef.current = performance.now()
         setIsLoading(false)
         setIsPlaying(true)
         rafRef.current = requestAnimationFrame(tick)
