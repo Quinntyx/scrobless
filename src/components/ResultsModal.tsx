@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { ArrowRight, Check, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
 import type { CategoryTab, GameMode, GenreKey, RoundState, Track } from '../types'
 
@@ -15,7 +15,7 @@ interface ResultsModalProps {
   copied: boolean
   onToggleFullPreview: () => void
   onShare: () => void
-  onNextEndless?: () => void
+  onNext: () => void
   onClose: () => void
 }
 
@@ -32,24 +32,39 @@ export function ResultsModal({
   copied,
   onToggleFullPreview,
   onShare,
-  onNextEndless,
+  onNext,
   onClose,
 }: ResultsModalProps) {
   const won = roundState.outcome === 'won'
   const genreLabel = tabs.find((t) => t.key === genre)?.label ?? 'Top Hits'
+  const cardRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
     const prev = document.body.style.overflow
     document.body.style.overflow = 'hidden'
+    cardRef.current?.focus()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') {
+        onClose()
+        return
+      }
+      if (e.key === 'Enter' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target instanceof HTMLElement ? e.target : null
+        const tag = target?.tagName?.toLowerCase()
+        const insideCard = Boolean(cardRef.current && target && cardRef.current.contains(target))
+        if (insideCard && (tag === 'a' || (tag === 'button' && !target?.dataset.nextAction))) {
+          return
+        }
+        e.preventDefault()
+        onNext()
+      }
     }
     window.addEventListener('keydown', onKey)
     return () => {
       document.body.style.overflow = prev
       window.removeEventListener('keydown', onKey)
     }
-  }, [onClose])
+  }, [onClose, onNext])
 
   const showListeners =
     track.listeners.length > 0 &&
@@ -58,7 +73,13 @@ export function ResultsModal({
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Round results" onClick={onClose}>
-      <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={cardRef}
+        tabIndex={-1}
+        className="modal-card"
+        style={{ maxWidth: 460, outline: 'none' }}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="modal-header" style={{ marginBottom: 6 }}>
           <h2 className="modal-title">
             {won ? `Got it in ${roundState.guesses.length}!` : 'Better luck next track'}
@@ -127,15 +148,14 @@ export function ResultsModal({
             {copied ? 'Copied!' : 'Share Result'}
           </button>
 
-          {mode === 'endless' && onNextEndless ? (
-            <button type="button" className="action-btn secondary" onClick={onNextEndless}>
-              Next <ArrowRight size={14} />
-            </button>
-          ) : (
-            <button type="button" className="action-btn secondary" onClick={onClose}>
-              Done
-            </button>
-          )}
+          <button
+            type="button"
+            data-next-action="true"
+            className="action-btn secondary"
+            onClick={onNext}
+          >
+            Next <ArrowRight size={14} />
+          </button>
         </div>
       </div>
     </div>

@@ -2328,3 +2328,15 @@ button {
     grid-template-columns: 1fr;
   }
 }
+
+kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid #3a4046;
+  background: #25292d;
+  color: #e4e8ec;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+}

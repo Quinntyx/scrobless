@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Search, X } from 'lucide-react'
 import type { SearchCandidate, Track } from '../types'
 import { normalizeArtistToken, normalizeText, normalizeTrackTitle } from '../lib/artistMatch'
@@ -7,6 +7,7 @@ import { searchItunesCatalog } from '../lib/itunes'
 interface GuessInputProps {
   catalog: readonly Track[]
   allowGlobalSearch?: boolean
+  inputRef?: RefObject<HTMLInputElement | null>
   selected: SearchCandidate | null
   disabled: boolean
   nextSkipLabel: string
@@ -18,6 +19,7 @@ interface GuessInputProps {
 export function GuessInput({
   catalog,
   allowGlobalSearch = false,
+  inputRef,
   selected,
   disabled,
   nextSkipLabel,
@@ -167,6 +169,7 @@ export function GuessInput({
         <div className="search-input-shell">
           <Search size={15} className="search-input-icon" />
           <input
+            ref={inputRef}
             type="text"
             className="search-input"
             placeholder="Know the song? Search by title or artist..."
@@ -183,6 +186,13 @@ export function GuessInput({
               setDropdownOpen(next.trim().length > 0)
             }}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setDropdownOpen(false)
+                e.currentTarget.blur()
+                return
+              }
               if (dropdownOpen && options.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
@@ -196,12 +206,14 @@ export function GuessInput({
                 }
                 if (e.key === 'Enter' && !selected) {
                   e.preventDefault()
+                  e.stopPropagation()
                   pickOption(options[highlightedIndex] ?? options[0])
                   return
                 }
               }
               if (e.key === 'Enter' && selected) {
                 e.preventDefault()
+                e.stopPropagation()
                 onSubmit()
               }
             }}

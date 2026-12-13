@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Loader2, Pause, Play } from 'lucide-react'
 import type {
   CategoryTab,
@@ -33,6 +33,7 @@ import {
   fnv1a32,
   formatCountdownToMidnight,
   getLocalDateKey,
+  offsetDateKey,
   pickTrackForDateAndRound,
 } from './lib/prng'
 import {
@@ -166,6 +167,7 @@ export function App() {
   const [statsOpen, setStatsOpen] = useState(false)
   const [challengeModalOpen, setChallengeModalOpen] = useState(false)
   const [resultsModalOpen, setResultsModalOpen] = useState(false)
+  const guessInputRef = useRef<HTMLInputElement | null>(null)
 
   const showToast = useCallback((message: string) => {
     setToast(message)
@@ -584,7 +586,7 @@ export function App() {
     }
   }
 
-  const handleSkip = () => {
+  const handleSkip = useCallback(() => {
     if (!targetTrack || currentRoundState.outcome !== 'playing') return
 
     const entry: GuessEntry = {
@@ -613,9 +615,9 @@ export function App() {
     if (outcome === 'lost') {
       setResultsModalOpen(true)
     }
-  }
+  }, [targetTrack, currentRoundState, audio, persistRound])
 
-  const handleAdvanceEndless = () => {
+  const handleAdvanceEndless = useCallback(() => {
     const currentFrontier = endlessProgress.currentRound
     const frontierState = endlessProgress.rounds[currentFrontier]
     const frontierUnresolved = !frontierState || frontierState.outcome === 'playing'
@@ -643,7 +645,44 @@ export function App() {
     setEndlessProgress(updated)
     setSelectedEndlessRound(targetRound)
     setResultsModalOpen(false)
-  }
+  }, [endlessProgress, selectedEndlessRound, fingerprint, effectiveGenre, todayKey])
+
+  const handleAdvanceDaily = useCallback(() => {
+    if (selectedDateKey < todayKey) {
+      let cursor = offsetDateKey(selectedDateKey, 1)
+      while (cursor <= todayKey) {
+        const entry = dailyProgress[`${effectiveGenre}:${cursor}`]
+        if (!entry || entry.outcome === 'playing') {
+          setSelectedDateKey(cursor)
+          setResultsModalOpen(false)
+          return
+        }
+        cursor = offsetDateKey(cursor, 1)
+      }
+    }
+
+    for (let back = 1; back <= 365; back++) {
+      const candidate = offsetDateKey(todayKey, -back)
+      if (candidate === selectedDateKey) continue
+      const entry = dailyProgress[`${effectiveGenre}:${candidate}`]
+      if (!entry || entry.outcome === 'playing') {
+        setSelectedDateKey(candidate)
+        setResultsModalOpen(false)
+        return
+      }
+    }
+
+    setSelectedDateKey(offsetDateKey(selectedDateKey, -1))
+    setResultsModalOpen(false)
+  }, [selectedDateKey, todayKey, dailyProgress, effectiveGenre])
+
+  const handleNextRound = useCallback(() => {
+    if (mode === 'endless') {
+      handleAdvanceEndless()
+    } else {
+      handleAdvanceDaily()
+    }
+  }, [mode, handleAdvanceEndless, handleAdvanceDaily])
 
   const currentMagicUrl = useMemo(() => {
     const rootUrl = `${window.location.origin}/`
@@ -730,19 +769,67 @@ export function App() {
     showToast('Removed lobby')
   }
 
-  // Spacebar toggles playback when not typing in an input
+  // Global keyboard shortcuts: Space play/pause, S skip, Tab focus guess bar, Enter next round
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space') return
-      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
-      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') return
-      if (challengeModalOpen || helpOpen || statsOpen || menuOpen) return
-      e.preventDefault()
-      audio.toggle(unlockedSeconds)
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      if (challengeModalOpen || helpOpen || statsOpen || menuOpen || resultsModalOpen) return
+
+      const target = e.target instanceof HTMLElement ? e.target : null
+      const tag = target?.tagName?.toLowerCase()
+      const isTextInput =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable)
+
+      if (e.key === 'Tab' && !e.shiftKey) {
+        if (
+          currentRoundState.outcome === 'playing' &&
+          guessInputRef.current &&
+          document.activeElement !== guessInputRef.current &&
+          !isTextInput
+        ) {
+          e.preventDefault()
+          guessInputRef.current.focus()
+        }
+        return
+      }
+
+      if ((e.key === 's' || e.key === 'S') && !isTextInput) {
+        if (currentRoundState.outcome === 'playing' && targetTrack) {
+          e.preventDefault()
+          handleSkip()
+        }
+        return
+      }
+
+      if (e.code === 'Space') {
+        if (isTextInput || tag === 'button') return
+        e.preventDefault()
+        audio.toggle(unlockedSeconds)
+        return
+      }
+
+      if (e.key === 'Enter' && !e.repeat && currentRoundState.outcome !== 'playing') {
+        if (isTextInput || tag === 'a') return
+        if (tag === 'button' && !target?.classList.contains('endless-next-btn')) return
+        e.preventDefault()
+        handleNextRound()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [audio, unlockedSeconds, challengeModalOpen, helpOpen, statsOpen, menuOpen])
+  }, [
+    audio,
+    unlockedSeconds,
+    challengeModalOpen,
+    helpOpen,
+    statsOpen,
+    menuOpen,
+    resultsModalOpen,
+    currentRoundState.outcome,
+    targetTrack,
+    handleSkip,
+    handleNextRound,
+  ])
 
   const nextSkipLabel = useMemo(() => {
     const idx = currentRoundState.guesses.length
@@ -891,6 +978,7 @@ export function App() {
                 <GuessInput
                   catalog={activeGenreTracks}
                   allowGlobalSearch={isStarterMix}
+                  inputRef={guessInputRef}
                   selected={selectedCandidate}
                   disabled={false}
                   nextSkipLabel={nextSkipLabel}
@@ -1012,7 +1100,7 @@ export function App() {
           copied={copiedShare}
           onToggleFullPreview={() => audio.toggle(30)}
           onShare={() => void handleShareResult()}
-          onNextEndless={mode === 'endless' ? handleAdvanceEndless : undefined}
+          onNext={handleNextRound}
           onClose={() => setResultsModalOpen(false)}
         />
       )}

@@ -398,4 +398,63 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     expect(screen.getByTitle('Endless Round #7')).toBeInTheDocument()
     expect(earlierRoundsBtn).not.toBeDisabled()
   })
+
+  it('supports keyboard shortcuts: S to skip, Tab to focus guess bar, and Enter on score screen to advance', async () => {
+    const todayKey = getLocalDateKey()
+    const yesterday = offsetDateKey(todayKey, -1)
+
+    render(<App />)
+
+    const searchInput = await screen.findByPlaceholderText(/Search by title or artist/i)
+    expect(screen.getByText('0.1 seconds')).toBeInTheDocument()
+
+    // Pressing S outside an input skips
+    fireEvent.keyDown(window, { key: 's' })
+    expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+
+    // Pressing Tab focuses the guess bar
+    expect(document.activeElement).not.toBe(searchInput)
+    fireEvent.keyDown(window, { key: 'Tab' })
+    expect(document.activeElement).toBe(searchInput)
+
+    // Pressing S while focused inside the guess bar does NOT skip
+    fireEvent.keyDown(searchInput, { key: 's' })
+    expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+
+    // Pressing Escape inside the guess bar blurs it, so S works again
+    fireEvent.keyDown(searchInput, { key: 'Escape' })
+    expect(document.activeElement).not.toBe(searchInput)
+
+    // Skip remaining attempts with S -> Results modal opens
+    for (let i = 0; i < 4; i++) {
+      fireEvent.keyDown(window, { key: 's' })
+    }
+    expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+
+    // Pressing Enter on the Daily score screen advances to the previous unplayed day
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(screen.queryByRole('dialog', { name: /Round results/i })).not.toBeInTheDocument()
+    expect(screen.getByTitle(`Daily challenge for ${yesterday}`)).toHaveClass('selected')
+
+    // Switch to Unlimited mode, finish round #1 with S, press Enter on score modal -> advances to #2
+    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    expect(screen.getByTitle('Endless Round #1')).toHaveClass('selected')
+    for (let i = 0; i < 5; i++) {
+      fireEvent.keyDown(window, { key: 's' })
+    }
+    expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(screen.queryByRole('dialog', { name: /Round results/i })).not.toBeInTheDocument()
+    expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
+
+    // Finish round #2, close Results modal with Escape, then press Enter on resolved main view -> advances to #3
+    for (let i = 0; i < 5; i++) {
+      fireEvent.keyDown(window, { key: 's' })
+    }
+    expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: /Round results/i })).not.toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(screen.getByTitle('Endless Round #3')).toHaveClass('selected')
+  })
 })
