@@ -19,12 +19,12 @@ import { evaluateGuess } from './lib/artistMatch'
 import { MAX_ATTEMPTS, STAGE_DURATIONS, TOTAL_CLIP_SECONDS, getChallengeTabs, matchesGenre } from './lib/genres'
 import { hydrateCompactTracks } from './lib/itunes'
 import { buildChallengeFromCandidates, fetchGroupScrobbles, type BuildProgressUpdate } from './lib/lastfm'
+import { buildGroupFromSource, getBundledLastfmApiKey } from './lib/sources'
 import {
   buildLiveLobbyUrl,
   buildMagicUrl,
   decodeChallenge,
   decodeLiveLobby,
-  encodeChallenge,
   encodeLiveLobby,
   getChallengeFingerprint,
   parseChallengeHash,
@@ -104,7 +104,8 @@ function modeFromPathname(pathname: string): GameMode {
 }
 
 function liveLobbyId(config: LiveLobbyConfig): string {
-  return `live_${fnv1a32(`${config.seed}|${config.cutoffTs}|${config.weeks}|${config.users.join(',')}`).toString(36)}`
+  const src = config.source ?? 'lastfm'
+  return `live_${fnv1a32(`${src}|${config.seed}|${config.cutoffTs}|${config.weeks}|${config.users.join(',')}`).toString(36)}`
 }
 
 export function App() {
@@ -189,47 +190,67 @@ export function App() {
   }, [])
 
   const resolveLiveLobby = useCallback(
-    async (config: LiveLobbyConfig, keyToUse: string) => {
+    async (config: LiveLobbyConfig, keyToUse = '') => {
       setLoadingTracks(true)
       setLoadError(null)
       try {
-        saveStoredLastfmApiKey(keyToUse)
-        const period = config.weeks <= 4 ? 'weeks4' : config.weeks >= 26 ? 'weeks26' : 'weeks12'
-        const { tracks: candidates } = await fetchGroupScrobbles({
-          users: config.users,
-          period,
-          cutoffTs: config.cutoffTs,
-          apiKey: keyToUse,
-          maxCandidates: Math.min(240, config.maxTracks + 40),
-          onProgress: setLiveBuildProgress,
-        })
-        const frozenPayload = await buildChallengeFromCandidates({
-          name: config.name,
-          users: config.users,
-          period,
-          cutoffTs: config.cutoffTs,
-          seed: config.seed,
-          candidates,
-          maxResolved: config.maxTracks,
-          onProgress: setLiveBuildProgress,
-        })
+        const source = config.source ?? 'lastfm'
+        let resolvedPayload: ChallengePayload
 
-        const fp = getChallengeFingerprint(frozenPayload)
-        const joinHash = `#c=${encodeChallenge(frozenPayload)}`
+        if (source === 'lastfm') {
+          if (keyToUse) saveStoredLastfmApiKey(keyToUse)
+          const period = config.weeks <= 4 ? 'weeks4' : config.weeks >= 26 ? 'weeks26' : 'weeks12'
+          const { tracks: candidates } = await fetchGroupScrobbles({
+            users: config.users,
+            period,
+            cutoffTs: config.cutoffTs,
+            apiKey: keyToUse,
+            maxCandidates: Math.min(240, config.maxTracks + 40),
+            onProgress: setLiveBuildProgress,
+          })
+          resolvedPayload = await buildChallengeFromCandidates({
+            name: config.name,
+            users: config.users,
+            period,
+            cutoffTs: config.cutoffTs,
+            seed: config.seed,
+            candidates,
+            maxResolved: config.maxTracks,
+            onProgress: setLiveBuildProgress,
+          })
+        } else {
+          resolvedPayload = await buildGroupFromSource({
+            source,
+            name: config.name,
+            entries: config.users,
+            seed: config.seed,
+            cutoffTs: config.cutoffTs,
+            onProgress: (p) =>
+              setLiveBuildProgress({
+                phase: 'itunes',
+                completed: p.pct,
+                total: 100,
+                message: p.message,
+              }),
+          })
+        }
+
+        const fp = getChallengeFingerprint(resolvedPayload)
+        const joinHash = `#l=${encodeLiveLobby(config)}`
         const lobby: JoinedLobby = {
           id: fp,
-          kind: 'frozen',
-          name: frozenPayload.name,
-          users: frozenPayload.users,
-          trackCount: frozenPayload.tracks.length,
+          kind: 'live',
+          name: resolvedPayload.name,
+          users: resolvedPayload.users,
+          trackCount: resolvedPayload.tracks.length,
           joinHash,
-          payload: frozenPayload,
+          payload: resolvedPayload,
           liveConfig: config,
           joinedAt: Date.now(),
           lastPlayedAt: Date.now(),
         }
 
-        // Replace any placeholder live lobby entry with the hydrated frozen lobby
+        // Replace placeholder live lobby entry with the cached-tracks lobby while keeping the short #l= joinHash
         removeJoinedLobby(liveLobbyId(config))
         const updatedLobbies = upsertJoinedLobby(lobby)
         saveActiveLobbyId(lobby.id)
@@ -237,11 +258,12 @@ export function App() {
         setActiveLobbyId(lobby.id)
         setPendingLiveLobby(null)
         setLiveBuildProgress(null)
-        setChallenge(frozenPayload)
+        setChallenge(resolvedPayload)
         setIsStarterMix(false)
       } catch (err) {
         setLoadingTracks(false)
-        setLoadError(err instanceof Error ? err.message : 'Failed to load live lobby from Last.fm.')
+        setLiveBuildProgress(null)
+        setLoadError(err instanceof Error ? err.message : 'Failed to load lobby tracks.')
       }
     },
     [],
@@ -261,13 +283,18 @@ export function App() {
       }
 
       if (lobby.liveConfig) {
-        const key = lobby.liveConfig.apiKey || loadStoredLastfmApiKey()
+        const source = lobby.liveConfig.source ?? 'lastfm'
         setPendingLiveLobby(lobby.liveConfig)
         setIsStarterMix(false)
-        if (key) {
-          void resolveLiveLobby(lobby.liveConfig, key)
+        if (source !== 'lastfm') {
+          void resolveLiveLobby(lobby.liveConfig)
         } else {
-          setLoadingTracks(false)
+          const key = lobby.liveConfig.apiKey || loadStoredLastfmApiKey() || getBundledLastfmApiKey()
+          if (key) {
+            void resolveLiveLobby(lobby.liveConfig, key)
+          } else {
+            setLoadingTracks(false)
+          }
         }
       }
     },
@@ -338,13 +365,26 @@ export function App() {
       try {
         const liveConfig = decodeLiveLobby(parsed.token)
         const id = liveLobbyId(liveConfig)
+        const joinHash = `#l=${encodeLiveLobby(liveConfig)}`
+
+        // If this exact config-only lobby is already cached in localStorage, activate immediately!
+        const existingSaved = loadJoinedLobbies().find(
+          (l) => l.payload && (l.joinHash === joinHash || (l.liveConfig && liveLobbyId(l.liveConfig) === id)),
+        )
+        if (existingSaved) {
+          window.history.replaceState(null, '', baseUrl)
+          activateSavedLobby(existingSaved)
+          showToast(`Joined lobby: ${liveConfig.name}`)
+          return
+        }
+
         const lobby: JoinedLobby = {
           id,
           kind: 'live',
           name: liveConfig.name,
-          users: liveConfig.users,
+          users: liveConfig.users.slice(0, 16),
           trackCount: 0,
-          joinHash: `#l=${encodeLiveLobby(liveConfig)}`,
+          joinHash,
           liveConfig,
           joinedAt: Date.now(),
           lastPlayedAt: Date.now(),
@@ -360,11 +400,16 @@ export function App() {
         window.history.replaceState(null, '', baseUrl)
         showToast(`Joined lobby: ${liveConfig.name}`)
 
-        const key = liveConfig.apiKey || loadStoredLastfmApiKey()
-        if (key) {
-          void resolveLiveLobby(liveConfig, key)
+        const source = liveConfig.source ?? 'lastfm'
+        if (source !== 'lastfm') {
+          void resolveLiveLobby(liveConfig)
         } else {
-          setLoadingTracks(false)
+          const key = liveConfig.apiKey || loadStoredLastfmApiKey() || getBundledLastfmApiKey()
+          if (key) {
+            void resolveLiveLobby(liveConfig, key)
+          } else {
+            setLoadingTracks(false)
+          }
         }
         return
       } catch {
@@ -719,8 +764,11 @@ export function App() {
   const currentMagicUrl = useMemo(() => {
     const rootUrl = `${window.location.origin}/`
     if (pendingLiveLobby) return buildLiveLobbyUrl(pendingLiveLobby, rootUrl)
+    const activeLobby = activeLobbyId ? joinedLobbies.find((l) => l.id === activeLobbyId) : null
+    if (activeLobby?.liveConfig) return buildLiveLobbyUrl(activeLobby.liveConfig, rootUrl)
+    if (activeLobby?.joinHash) return `${rootUrl}${activeLobby.joinHash}`
     return buildMagicUrl(challenge, rootUrl)
-  }, [challenge, pendingLiveLobby])
+  }, [challenge, pendingLiveLobby, activeLobbyId, joinedLobbies])
 
   const handleCopyMagicLink = async () => {
     try {
@@ -757,17 +805,22 @@ export function App() {
     }
   }
 
-  const handleActivateChallenge = (payload: ChallengePayload, _magicUrl: string) => {
+  const handleActivateChallenge = (
+    payload: ChallengePayload,
+    _magicUrl: string,
+    liveConfig: LiveLobbyConfig,
+  ) => {
     const fp = getChallengeFingerprint(payload)
-    const joinHash = `#c=${encodeChallenge(payload)}`
+    const joinHash = `#l=${encodeLiveLobby(liveConfig)}`
     const lobby: JoinedLobby = {
       id: fp,
-      kind: 'frozen',
+      kind: 'live',
       name: payload.name,
       users: payload.users,
       trackCount: payload.tracks.length,
       joinHash,
       payload,
+      liveConfig,
       joinedAt: Date.now(),
       lastPlayedAt: Date.now(),
     }
@@ -951,32 +1004,64 @@ export function App() {
 
       <main className="game-column">
         {pendingLiveLobby ? (
-          <div className="status-card">
-            <div className="status-card-title">Join Live Last.fm Lobby: {pendingLiveLobby.name}</div>
-            <div className="status-card-sub">
-              Accounts: <strong>{pendingLiveLobby.users.join(', ')}</strong> · Historical weeks locked through{' '}
-              <strong>{new Date(pendingLiveLobby.cutoffTs * 1000).toISOString().slice(0, 10)}</strong>.
-              <br />
-              Enter a Last.fm API key once to hydrate this lobby into your browser:
+          (pendingLiveLobby.source ?? 'lastfm') === 'lastfm' && !loadingTracks ? (
+            <div className="status-card">
+              <div className="status-card-title">Join Last.fm Group: {pendingLiveLobby.name}</div>
+              <div className="status-card-sub">
+                Accounts: <strong>{pendingLiveLobby.users.join(', ')}</strong> · Locked through{' '}
+                <strong>{new Date(pendingLiveLobby.cutoffTs * 1000).toISOString().slice(0, 10)}</strong>.
+                <br />
+                Enter a Last.fm API key once to load this group:
+              </div>
+              <input
+                type="password"
+                className="text-input"
+                placeholder="Paste Last.fm API key..."
+                value={liveApiKeyInput}
+                onChange={(e) => setLiveApiKeyInput(e.target.value)}
+              />
+              {loadError && <div className="audio-error-msg">{loadError}</div>}
+              <button
+                type="button"
+                className="action-btn primary"
+                style={{ width: '100%' }}
+                disabled={!liveApiKeyInput.trim() || loadingTracks}
+                onClick={() => void resolveLiveLobby(pendingLiveLobby, liveApiKeyInput.trim())}
+              >
+                Load Group Tracks
+              </button>
             </div>
-            <input
-              type="password"
-              className="text-input"
-              placeholder="Paste Last.fm API key..."
-              value={liveApiKeyInput}
-              onChange={(e) => setLiveApiKeyInput(e.target.value)}
-            />
-            {liveBuildProgress && <div className="status-card-sub">{liveBuildProgress.message}</div>}
-            <button
-              type="button"
-              className="action-btn primary"
-              style={{ width: '100%' }}
-              disabled={!liveApiKeyInput.trim() || loadingTracks}
-              onClick={() => void resolveLiveLobby(pendingLiveLobby, liveApiKeyInput.trim())}
-            >
-              Load Locked Lobby Tracks
-            </button>
-          </div>
+          ) : loadError && !loadingTracks ? (
+            <div className="status-card">
+              <div className="status-card-title">Could not load {pendingLiveLobby.name}</div>
+              <div className="status-card-sub">{loadError}</div>
+              <button
+                type="button"
+                className="action-btn primary"
+                onClick={() => void resolveLiveLobby(pendingLiveLobby)}
+              >
+                Retry
+              </button>
+            </div>
+          ) : (
+            <div className="status-card">
+              <Loader2 size={24} className="spin" />
+              <div className="status-card-title">Setting up {pendingLiveLobby.name}...</div>
+              <div className="status-card-sub">
+                {liveBuildProgress?.message || 'Loading tracks for this group...'}
+              </div>
+              {liveBuildProgress && liveBuildProgress.total > 0 && (
+                <div className="progress-bar-track" style={{ width: '100%', maxWidth: 320 }}>
+                  <div
+                    className="progress-bar-fill"
+                    style={{
+                      width: `${Math.min(100, Math.round((liveBuildProgress.completed / liveBuildProgress.total) * 100))}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )
         ) : loadingTracks ? (
           <div className="status-card">
             <Loader2 size={24} className="spin" />

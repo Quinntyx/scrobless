@@ -187,12 +187,15 @@ async function fetchStatsFmUserTracks(
 export async function buildStatsFmGroup(options: {
   name: string
   users: string[]
+  seed?: number
+  cutoffTs?: number
   onProgress?: (p: SimpleProgress) => void
 }): Promise<ChallengePayload> {
   const { name, users, onProgress } = options
-  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
+  const seed = options.seed ?? generateChallengeSeed()
   const cutoffMs = cutoffTs * 1000
-  const targetPoolSize = 100
+  const targetPoolSize = 120
 
   interface CandidateWithDirectId {
     artist: string
@@ -368,7 +371,7 @@ export async function buildStatsFmGroup(options: {
   return {
     version: 2,
     name: name.trim() || users.join(' + '),
-    seed: generateChallengeSeed(),
+    seed,
     period: 'weeks12',
     cutoffTs,
     users,
@@ -380,10 +383,13 @@ export async function buildStatsFmGroup(options: {
 export async function buildListenBrainzGroup(options: {
   name: string
   users: string[]
+  seed?: number
+  cutoffTs?: number
   onProgress?: (p: SimpleProgress) => void
 }): Promise<ChallengePayload> {
   const { name, users, onProgress } = options
-  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
+  const seed = options.seed ?? generateChallengeSeed()
 
   interface LbRecording {
     artist_name?: string
@@ -461,8 +467,9 @@ export async function buildListenBrainzGroup(options: {
     users,
     period: 'weeks12',
     cutoffTs,
+    seed,
     candidates,
-    maxResolved: 80,
+    maxResolved: 100,
     onProgress: (u) => {
       const ratio = u.total > 0 ? u.completed / u.total : 1
       onProgress?.({ message: u.message, pct: 40 + Math.round(ratio * 60) })
@@ -594,12 +601,19 @@ async function fetchStatsFmTracksForArtistId(
   perArtist: number,
 ): Promise<Array<{ id: number; title: string }>> {
   try {
-    const tracksRes = await fetch(
-      `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100`,
-    )
-    if (!tracksRes.ok) return []
-    const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
-    const items = (tracksData.items ?? [])
+    const pages = perArtist > 80 ? [0, 100] : [0]
+    const allItems: StatsFmArtistTrack[] = []
+    for (const offset of pages) {
+      const tracksRes = await fetch(
+        `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100&offset=${offset}`,
+      )
+      if (!tracksRes.ok) break
+      const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
+      const pageItems = tracksData.items ?? []
+      allItems.push(...pageItems)
+      if (pageItems.length < 100) break
+    }
+    const items = allItems
       .filter(
         (t) =>
           t.name &&
@@ -631,21 +645,19 @@ async function fetchStatsFmTracksForArtistId(
 export async function buildArtistsGroup(options: {
   name: string
   artists: string[]
+  seed?: number
+  cutoffTs?: number
   onProgress?: (p: SimpleProgress) => void
 }): Promise<ChallengePayload> {
   const { name, artists, onProgress } = options
-  const cutoffTs = getLastCompletedWeekCutoffTs()
-  const maxTotalTracks = 500
+  const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
+  const seed = options.seed ?? generateChallengeSeed()
+  const cutoffYear = cutoffTs > 0 ? new Date(cutoffTs * 1000).getUTCFullYear() : undefined
+  const maxTotalTracks = 1000
   const perArtist =
     artists.length <= 1
-      ? 60
-      : artists.length <= 5
-        ? 25
-        : artists.length <= 20
-          ? 10
-          : artists.length <= 60
-            ? 6
-            : 4
+      ? 200
+      : Math.max(5, Math.min(80, Math.floor(maxTotalTracks / artists.length)))
 
   const CONCURRENCY = 6
 
@@ -760,6 +772,9 @@ export async function buildArtistsGroup(options: {
         // Reject bad stats.fm Apple Music crosswalks (e.g. a remix resolving to the non-remix original)
         continue
       }
+      if (cutoffYear && h.releaseYear && h.releaseYear > cutoffYear) {
+        continue
+      }
       const dedupeKey = `${normalizeArtistToken(h.artist)}|${normalizeTrackTitle(h.title)}`
       if (seenHydratedKeys.has(dedupeKey)) continue
       const artistKey = normalizeArtistToken(meta.expectedArtist)
@@ -870,7 +885,7 @@ export async function buildArtistsGroup(options: {
   return {
     version: 2,
     name: name.trim() || artists.slice(0, 3).join(', '),
-    seed: generateChallengeSeed(),
+    seed,
     period: 'overall',
     cutoffTs,
     users: artists.slice(0, 16),
@@ -883,29 +898,32 @@ export async function buildGroupFromSource(options: {
   source: GroupSourceKind
   name: string
   entries: string[]
+  seed?: number
+  cutoffTs?: number
+  apiKey?: string
   onProgress?: (p: SimpleProgress) => void
 }): Promise<ChallengePayload> {
-  const { source, name, entries, onProgress } = options
+  const { source, name, entries, seed, cutoffTs, apiKey: explicitApiKey, onProgress } = options
 
   if (source === 'statsfm') {
-    return buildStatsFmGroup({ name, users: entries, onProgress })
+    return buildStatsFmGroup({ name, users: entries, seed, cutoffTs, onProgress })
   }
   if (source === 'listenbrainz') {
-    return buildListenBrainzGroup({ name, users: entries, onProgress })
+    return buildListenBrainzGroup({ name, users: entries, seed, cutoffTs, onProgress })
   }
   if (source === 'artists') {
-    return buildArtistsGroup({ name, artists: entries, onProgress })
+    return buildArtistsGroup({ name, artists: entries, seed, cutoffTs, onProgress })
   }
 
-  const apiKey = getBundledLastfmApiKey()
+  const apiKey = explicitApiKey || getBundledLastfmApiKey()
   if (!apiKey) {
     throw new Error('Last.fm requires a site API key. Use stats.fm, ListenBrainz, or Artists instead.')
   }
-  const cutoffTs = getLastCompletedWeekCutoffTs()
+  const effectiveCutoff = cutoffTs ?? getLastCompletedWeekCutoffTs()
   const { tracks: candidates, cutoffTs: usedCutoff } = await fetchGroupScrobbles({
     users: entries,
     period: 'weeks12',
-    cutoffTs,
+    cutoffTs: effectiveCutoff,
     apiKey,
     maxCandidates: 130,
     onProgress: (u) => {
@@ -918,6 +936,7 @@ export async function buildGroupFromSource(options: {
     users: entries,
     period: 'weeks12',
     cutoffTs: usedCutoff,
+    seed,
     candidates,
     maxResolved: 100,
     onProgress: (u) => {

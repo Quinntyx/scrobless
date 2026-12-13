@@ -1,5 +1,5 @@
 import { deflateSync, inflateSync } from 'fflate'
-import type { ChallengePayload, CompactTrack, LastfmPeriod, LiveLobbyConfig } from '../types'
+import type { ChallengePayload, CompactTrack, LastfmPeriod, LiveLobbyConfig, LobbySourceKind } from '../types'
 import { fnv1a32 } from './prng'
 
 const PERIOD_TO_CODE: Record<LastfmPeriod, number> = {
@@ -223,13 +223,45 @@ export function decodeChallenge(encoded: string): ChallengePayload {
   }
 }
 
+const SOURCE_TO_CODE: Record<LobbySourceKind, string> = {
+  statsfm: 's',
+  listenbrainz: 'b',
+  artists: 'a',
+  lastfm: 'l',
+}
+
+const CODE_TO_SOURCE: Record<string, LobbySourceKind> = {
+  s: 'statsfm',
+  b: 'listenbrainz',
+  a: 'artists',
+  l: 'lastfm',
+}
+
 /**
- * Encodes an ultra-short Live Lobby Link (`#l=...`) containing Last.fm usernames,
- * historical week cutoff, week window, and PRNG seed so every client fetches identical
- * immutable historical weeks directly from Last.fm.
+ * Encodes a compact config-only Live Lobby Link (`#l=...`) containing ONLY the lobby
+ * configuration (source, usernames or artist names, name, historical cutoff, and PRNG seed)
+ * — never track IDs — so URL length is independent of track count.
  */
 export function encodeLiveLobby(config: LiveLobbyConfig): string {
-  const compact = {
+  const source: LobbySourceKind = config.source ?? 'lastfm'
+  const isV2 = config.version === 2 || source !== 'lastfm'
+
+  if (isV2) {
+    const maxUsers = source === 'artists' ? 200 : 16
+    const compactV2 = {
+      v: 2,
+      t: SOURCE_TO_CODE[source] ?? 's',
+      n: config.name.trim().slice(0, 80),
+      s: config.seed >>> 0,
+      c: Math.max(0, Math.floor(config.cutoffTs)),
+      u: config.users.slice(0, maxUsers),
+      ...(config.apiKey ? { k: config.apiKey.trim() } : {}),
+    }
+    const bytes = deflateSync(new TextEncoder().encode(JSON.stringify(compactV2)), { level: 9 })
+    return bytesToBase64Url(bytes)
+  }
+
+  const compactV1 = {
     v: 1,
     n: config.name.trim().slice(0, 80),
     s: config.seed >>> 0,
@@ -239,7 +271,7 @@ export function encodeLiveLobby(config: LiveLobbyConfig): string {
     u: config.users.slice(0, 16),
     ...(config.apiKey ? { k: config.apiKey.trim() } : {}),
   }
-  const bytes = deflateSync(new TextEncoder().encode(JSON.stringify(compact)), { level: 9 })
+  const bytes = deflateSync(new TextEncoder().encode(JSON.stringify(compactV1)), { level: 9 })
   return bytesToBase64Url(bytes)
 }
 
@@ -249,16 +281,31 @@ export function decodeLiveLobby(encoded: string): LiveLobbyConfig {
   const raw = inflateSync(base64UrlToBytes(clean))
   const parsed = JSON.parse(new TextDecoder().decode(raw)) as {
     v: number
+    t?: string
     n: string
     s: number
-    w: number
+    w?: number
     c: number
-    m: number
+    m?: number
     u: string[]
     k?: string
   }
-  if (parsed.v !== 1 || !Array.isArray(parsed.u) || parsed.u.length === 0) {
+  if ((parsed.v !== 1 && parsed.v !== 2) || !Array.isArray(parsed.u) || parsed.u.length === 0) {
     throw new Error('Invalid live lobby config')
+  }
+  if (parsed.v === 2) {
+    const source: LobbySourceKind = (parsed.t && CODE_TO_SOURCE[parsed.t]) || 'statsfm'
+    return {
+      version: 2,
+      source,
+      name: parsed.n || parsed.u.slice(0, 3).join(', '),
+      seed: parsed.s >>> 0,
+      weeks: 12,
+      cutoffTs: parsed.c || getLastCompletedWeekCutoffTs(),
+      maxTracks: source === 'artists' ? 1000 : 120,
+      users: parsed.u,
+      apiKey: parsed.k,
+    }
   }
   return {
     version: 1,
@@ -268,7 +315,7 @@ export function decodeLiveLobby(encoded: string): LiveLobbyConfig {
     cutoffTs: parsed.c || getLastCompletedWeekCutoffTs(),
     maxTracks: parsed.m || 80,
     users: parsed.u,
-    apiKey: parsed.k,
+    ...(parsed.k ? { apiKey: parsed.k } : {}),
   }
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Loader2, Users, X } from 'lucide-react'
-import type { ChallengePayload } from '../types'
-import { buildMagicUrl } from '../lib/magicLink'
+import type { ChallengePayload, LiveLobbyConfig } from '../types'
+import { buildLiveLobbyUrl, getLastCompletedWeekCutoffTs } from '../lib/magicLink'
+import { generateChallengeSeed } from '../lib/prng'
 import {
   buildGroupFromSource,
   getBundledLastfmApiKey,
@@ -14,7 +15,7 @@ import {
 interface ChallengeModalProps {
   currentChallenge: ChallengePayload
   onClose: () => void
-  onActivateChallenge: (payload: ChallengePayload, magicUrl: string) => void
+  onActivateChallenge: (payload: ChallengePayload, magicUrl: string, liveConfig: LiveLobbyConfig) => void
 }
 
 const SOURCE_OPTIONS: Array<{
@@ -212,16 +213,34 @@ export function ChallengeModal({
     setProgress({ message: 'Putting your group together...', pct: 10 })
 
     try {
+      const seed = generateChallengeSeed()
+      const cutoffTs = getLastCompletedWeekCutoffTs()
+      const resolvedName =
+        name.trim() ||
+        (source === 'artists' ? finalEntries.slice(0, 3).join(', ') : finalEntries.join(' + '))
+      const liveConfig: LiveLobbyConfig = {
+        version: 2,
+        source,
+        name: resolvedName,
+        seed,
+        weeks: 12,
+        cutoffTs,
+        maxTracks: source === 'artists' ? 1000 : 120,
+        users: finalEntries,
+      }
+
       const payload = await buildGroupFromSource({
         source,
-        name,
+        name: resolvedName,
         entries: finalEntries,
+        seed,
+        cutoffTs,
         onProgress: setProgress,
       })
-      const url = buildMagicUrl(payload)
+      const url = buildLiveLobbyUrl(liveConfig)
       clearGroupDraft()
       setCreatedUrl(url)
-      onActivateChallenge(payload, url)
+      onActivateChallenge(payload, url, liveConfig)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong creating the group.')
     } finally {

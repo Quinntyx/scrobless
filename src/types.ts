@@ -35,13 +35,17 @@ export interface ChallengePayload {
   tracks: CompactTrack[]
 }
 
+export type LobbySourceKind = 'statsfm' | 'listenbrainz' | 'artists' | 'lastfm'
+
 export interface LiveLobbyConfig {
-  version: 1
+  version: 1 | 2
+  /** Source provider for config-only join links (defaults to 'lastfm' for legacy v1 links) */
+  source?: LobbySourceKind
   name: string
   seed: number
   /** Number of completed historical weeks before cutoffTs to aggregate */
   weeks: number
-  /** Unix timestamp (seconds) cutoff; only Last.fm weekly charts with `to <= cutoffTs` are included */
+  /** Unix timestamp (seconds) cutoff; only historical data on/before cutoffTs is included */
   cutoffTs: number
   /** Max tracks to resolve into the synchronized pool */
   maxTracks: number

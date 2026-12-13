@@ -527,4 +527,40 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     ])
     expect(pickBestStatsFmArtistCandidate('Riot', riotCandidates, metalGroupGenres)?.id).toBe(16536)
   })
+
+  it('round-trips compact config-only v2 #l= links without embedding track IDs', () => {
+    const droeloeConfig = {
+      version: 2 as const,
+      source: 'artists' as const,
+      name: 'DROELOE',
+      seed: 987654,
+      weeks: 12,
+      cutoffTs: 1796601600,
+      maxTracks: 1000,
+      users: ['DROELOE'],
+    }
+    const token = encodeLiveLobby(droeloeConfig)
+    // Config-only link stays tiny regardless of how many tracks the artist has
+    expect(token.length).toBeLessThan(120)
+    const decoded = decodeLiveLobby(token)
+    expect(decoded.source).toBe('artists')
+    expect(decoded.name).toBe('DROELOE')
+    expect(decoded.seed).toBe(987654)
+    expect(decoded.cutoffTs).toBe(1796601600)
+    expect(decoded.users).toEqual(['DROELOE'])
+
+    const statsFmConfig = {
+      version: 2 as const,
+      source: 'statsfm' as const,
+      name: 'Friday Crew',
+      seed: 424242,
+      weeks: 12,
+      cutoffTs: 1796601600,
+      maxTracks: 120,
+      users: ['alice', 'bob', 'carol'],
+    }
+    const sfDecoded = decodeLiveLobby(encodeLiveLobby(statsFmConfig))
+    expect(sfDecoded.source).toBe('statsfm')
+    expect(sfDecoded.users).toEqual(['alice', 'bob', 'carol'])
+  })
 })
