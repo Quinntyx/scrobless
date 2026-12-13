@@ -55,9 +55,16 @@ jobs:
           domains_resp=$(curl -sS \
             -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
             "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT}/domains")
-          if echo "$domains_resp" | grep -q "\"name\":\"${CUSTOM_DOMAIN}\""; then
-            echo "Custom domain ${CUSTOM_DOMAIN} already bound on ${PAGES_PROJECT}."
-          else
+          domain_status=$(node -e '
+            const d = JSON.parse(process.argv[1]);
+            const target = process.argv[2];
+            const entry = (d.result || []).find((x) => x.name === target);
+            console.log(entry ? (entry.status || "unknown") : "missing");
+          ' "$domains_resp" "$CUSTOM_DOMAIN" 2>/dev/null || echo "parse_error")
+          echo "Custom domain ${CUSTOM_DOMAIN} status: ${domain_status}"
+          if [ "$domain_status" = "active" ]; then
+            echo "Custom domain ${CUSTOM_DOMAIN} is active on ${PAGES_PROJECT}."
+          elif [ "$domain_status" = "missing" ]; then
             bind_status=$(curl -sS -o /tmp/cf-domain.json -w "%{http_code}" \
               -X POST \
               -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
@@ -66,6 +73,13 @@ jobs:
               "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT}/domains")
             echo "Custom domain bind HTTP ${bind_status}"
             cat /tmp/cf-domain.json
+          else
+            patch_status=$(curl -sS -o /tmp/cf-domain-patch.json -w "%{http_code}" \
+              -X PATCH \
+              -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+              "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/pages/projects/${PAGES_PROJECT}/domains/${CUSTOM_DOMAIN}")
+            echo "Triggered custom domain re-verification (HTTP ${patch_status})"
+            cat /tmp/cf-domain-patch.json
           fi
 
       - name: Ensure DNS CNAME record if token has Zone DNS access
