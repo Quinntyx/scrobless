@@ -11,7 +11,7 @@ import {
   getLastCompletedWeekCutoffTs,
 } from './magicLink'
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
-import { parsePeopleInput, pickBestStatsFmArtistCandidate, verifyHydratedTrackMatch } from './sources'
+import { isExcludedArtistTrack, parsePeopleInput, pickBestStatsFmArtistCandidate, verifyHydratedTrackMatch } from './sources'
 import { scoreItunesCandidate } from './itunes'
 import { computePersonalStats } from './stats'
 import {
@@ -595,5 +595,28 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     const sfDecoded = decodeLiveLobby(encodeLiveLobby(statsFmConfig))
     expect(sfDecoded.source).toBe('statsfm')
     expect(sfDecoded.users).toEqual(['alice', 'bob', 'carol'])
+  })
+
+  it('excludes live, livestream, unplugged, medley, and demo tracks without dropping studio songs with Live in the title', () => {
+    // Live / livestream / unplugged / medley / demo clutter must be excluded
+    expect(isExcludedArtistTrack('Midwest Indigo (Live in Columbus)', 'Supercycle (Live)')).toBe(true)
+    expect(isExcludedArtistTrack('Downstairs (Live in London)', 'Supercycle (Live)')).toBe(true)
+    expect(isExcludedArtistTrack('One (Milky) Way [Live in London]', 'Supercycle (Live)')).toBe(true)
+    expect(isExcludedArtistTrack('Ode to Sleep - Live from SXSW')).toBe(true)
+    expect(isExcludedArtistTrack('Stressed Out (MTV Unplugged) [Live]', 'MTV Unplugged (Live)')).toBe(true)
+    expect(isExcludedArtistTrack('The Outside', 'Scaled And Icy (Livestream Version)')).toBe(true)
+    expect(isExcludedArtistTrack('Choker/Stressed Out/Migraine/Morph', 'Scaled And Icy (Livestream Version)')).toBe(true)
+    expect(isExcludedArtistTrack('Strange Thing (Demo)', 'Definitely Maybe')).toBe(true)
+    expect(isExcludedArtistTrack('Midwest Indigo (Karaoke Version)', 'Pristine Karaoke')).toBe(true)
+
+    // Studio tracks containing "Live" as part of the song title and official remixes must stay
+    expect(isExcludedArtistTrack('Midwest Indigo', 'Clancy')).toBe(false)
+    expect(isExcludedArtistTrack('Downstairs', 'Breach')).toBe(false)
+    expect(isExcludedArtistTrack('Long Live', "Speak Now (Taylor's Version)")).toBe(false)
+    expect(isExcludedArtistTrack('Live Forever', 'Definitely Maybe')).toBe(false)
+    expect(isExcludedArtistTrack('Live and Let Die', 'Wingspan')).toBe(false)
+    expect(isExcludedArtistTrack('Live Your Life (feat. Rihanna)', 'Paper Trail')).toBe(false)
+    expect(isExcludedArtistTrack('Take Me Back (MYRNE Remix)', 'Take Me Back (Remixes)')).toBe(false)
+    expect(isExcludedArtistTrack('The Outside', 'Scaled And Icy')).toBe(false)
   })
 })

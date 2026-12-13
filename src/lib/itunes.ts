@@ -255,9 +255,41 @@ export async function resolveTrackOnItunes(
   }
 }
 
+export interface PrimeItunesTrackInput {
+  trackId?: number
+  trackName?: string
+  artistName?: string
+  collectionName?: string
+  artworkUrl100?: string
+  previewUrl?: string
+  primaryGenreName?: string
+  releaseDate?: string
+  trackViewUrl?: string
+}
+
+/**
+ * Seeds the persistent iTunes lookup cache with already-fetched Apple Music track payloads
+ * (e.g. from Apple Music Artist Lookup) so immediate hydration requires zero extra requests.
+ */
+export function primeItunesLookupCache(rawTracks: readonly PrimeItunesTrackInput[]): void {
+  if (rawTracks.length === 0) return
+  const lookupCache = readJsonCache<CachedItunesTrack>(LOOKUP_CACHE_KEY)
+  let added = 0
+  for (const r of rawTracks) {
+    const cached = toCachedTrack(r)
+    if (cached && !lookupCache[String(cached.id)]) {
+      lookupCache[String(cached.id)] = cached
+      added++
+    }
+  }
+  if (added > 0) {
+    writeJsonCache(LOOKUP_CACHE_KEY, lookupCache, 6000)
+  }
+}
+
 /**
  * Hydrates a list of CompactTrack entries from a magic link via batched iTunes Lookup requests
- * (100 IDs per request, cached in localStorage).
+ * (80 IDs per request, cached in localStorage).
  */
 export async function hydrateCompactTracks(
   compactTracks: readonly CompactTrack[],

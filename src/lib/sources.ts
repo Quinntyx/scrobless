@@ -1,7 +1,7 @@
 import type { ChallengePayload, CompactTrack } from '../types'
 import { extractArtists, normalizeArtistToken, normalizeText, normalizeTrackTitle } from './artistMatch'
 import { selectDynamicCategories } from './genres'
-import { hydrateCompactTracks, resolveTrackOnItunes, scoreItunesCandidate } from './itunes'
+import { hydrateCompactTracks, primeItunesLookupCache, resolveTrackOnItunes, scoreItunesCandidate } from './itunes'
 import { buildChallengeFromCandidates, fetchGroupScrobbles, type AggregatedScrobbleTrack } from './lastfm'
 import { getLastCompletedWeekCutoffTs } from './magicLink'
 import { generateChallengeSeed } from './prng'
@@ -487,29 +487,61 @@ interface StatsFmArtistTrack {
 
 const ARTIST_SPAM_TERMS = [
   'karaoke',
-  'tribute',
+  'originally performed by',
+  'tribute to',
   'backing track',
   'instrumental version',
+  'made famous by',
   'lullaby',
   '8-bit',
+  'piano tribute',
   'cover version',
   'soundalike',
   'ringtone',
   'commentary',
   'sped up',
   'slowed',
+  'demo version',
+  'a cappella',
+  'acappella',
   '(mixed)',
   '[mixed]',
+  '(demo)',
+  '[demo]',
 ]
 
-function isArtistSpamTrack(title: string): boolean {
-  const low = title.toLowerCase()
-  return ARTIST_SPAM_TERMS.some((term) => low.includes(term))
+// Matches live / livestream / unplugged / radio-session recordings in parenthetical, bracketed,
+// or hyphen-suffixed form — while preserving studio songs like "Long Live", "Live Forever",
+// and "Live and Let Die".
+const LIVE_TITLE_RE =
+  /(?:[([]\s*[^)\]]*\b(?:live|livestream|mtv unplugged|unplugged|spotify sessions?|bbc radio|tiny desk|in session|studio session|sessions?)\b[^)\]]*[)\]]|\s+-\s+(?:live\b.*|mtv unplugged.*|unplugged.*|livestream.*|spotify session.*|recorded live.*)$)/i
+
+const LIVE_ALBUM_RE =
+  /(?:[([]\s*[^)\]]*\b(?:live|livestream|mtv unplugged|unplugged|spotify sessions?|in concert)\b[^)\]]*[)\]]|\b(?:mtv unplugged|live at |live in |live from |live on |in concert|spotify sessions|livestream version)\b)/i
+
+/**
+ * Returns true for non-studio clutter in curated artist pools: live/livestream/unplugged
+ * recordings, multi-song live medleys, karaoke/tributes, DJ "(Mixed)" edits, and demos.
+ */
+export function isExcludedArtistTrack(title: string, album = ''): boolean {
+  const lowTitle = title.toLowerCase()
+  const lowAlbum = album.toLowerCase()
+  if (ARTIST_SPAM_TERMS.some((term) => lowTitle.includes(term) || lowAlbum.includes(term))) {
+    return true
+  }
+  if (LIVE_TITLE_RE.test(title) || (album && LIVE_ALBUM_RE.test(album))) {
+    return true
+  }
+  // Multi-song live medleys such as "Choker/Stressed Out/Migraine/Morph"
+  if ((title.match(/\//g) || []).length >= 2) {
+    return true
+  }
+  return false
 }
 
 function versionSortRank(title: string): number {
   const low = title.toLowerCase()
-  if (/\b(remix|reimagined|acoustic|live|vip|flip|edit|demo|instrumental)\b/.test(low)) {
+  if (/\b(remix|reimagined|acoustic|vip|flip|edit|instrumental)\b/.test(low)) {
     return 1
   }
   return 0
@@ -612,7 +644,7 @@ async function fetchStatsFmTracksForArtistId(
           t.name &&
           t.externalIds?.appleMusic?.[0] &&
           /^\d+$/.test(t.externalIds.appleMusic[0]) &&
-          !isArtistSpamTrack(t.name),
+          !isExcludedArtistTrack(t.name),
       )
       .sort((a, b) => {
         const vr = versionSortRank(a.name!) - versionSortRank(b.name!)
@@ -642,32 +674,88 @@ interface ItunesArtistLookupSong {
   trackId?: number
   trackName?: string
   artistName?: string
+  collectionName?: string
+  artworkUrl100?: string
   previewUrl?: string
   primaryGenreName?: string
   releaseDate?: string
+  trackViewUrl?: string
 }
 
+async function fetchJsonWithRetry(url: string, retries = 2): Promise<Response | null> {
+  let attempt = 0
+  while (true) {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return res
+      if ((res.status === 429 || res.status === 403 || res.status >= 500) && attempt < retries) {
+        attempt++
+        await new Promise((r) => setTimeout(r, 600 * attempt))
+        continue
+      }
+      return null
+    } catch {
+      if (attempt < retries) {
+        attempt++
+        await new Promise((r) => setTimeout(r, 600 * attempt))
+        continue
+      }
+      return null
+    }
+  }
+}
+
+async function findAppleArtistIdByName(artistName: string): Promise<string | null> {
+  const params = new URLSearchParams({
+    term: artistName,
+    entity: 'musicArtist',
+    limit: '5',
+  })
+  const res = await fetchJsonWithRetry(`https://itunes.apple.com/search?${params.toString()}`, 1)
+  if (!res) return null
+  try {
+    const data = (await res.json()) as {
+      results?: Array<{ wrapperType?: string; artistId?: number; artistName?: string }>
+    }
+    const targetNorm = normalizeArtistToken(artistName)
+    const artists = (data.results ?? []).filter((r) => r.wrapperType === 'artist' && r.artistId && r.artistName)
+    const exact = artists.find((r) => normalizeArtistToken(r.artistName!) === targetNorm)
+    const picked = exact ?? artists[0]
+    return picked?.artistId ? String(picked.artistId) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Fetches an artist's Apple Music catalog ranked by Apple Music popularity, excluding live,
+ * livestream, unplugged, medley, and spam releases, and primes the local lookup cache.
+ */
 async function fetchItunesSongsByAppleArtistId(
   appleArtistId: string,
   expectedArtist: string,
   cutoffYear?: number,
 ): Promise<Array<{ id: number; title: string; artist: string; primaryGenre: string; releaseYear?: number }>> {
+  const res = await fetchJsonWithRetry(
+    `https://itunes.apple.com/lookup?id=${encodeURIComponent(appleArtistId)}&entity=song&limit=200`,
+    2,
+  )
+  if (!res) return []
   try {
-    const res = await fetch(
-      `https://itunes.apple.com/lookup?id=${encodeURIComponent(appleArtistId)}&entity=song&limit=200`,
-    )
-    if (!res.ok) return []
     const data = (await res.json()) as { results?: ItunesArtistLookupSong[] }
     const songs = (data.results ?? [])
       .filter(
         (r): r is Required<Pick<ItunesArtistLookupSong, 'trackId' | 'trackName' | 'artistName' | 'previewUrl'>> & ItunesArtistLookupSong =>
           r.wrapperType === 'track' &&
           Boolean(r.trackId && r.trackName && r.artistName && r.previewUrl) &&
-          !isArtistSpamTrack(r.trackName!),
+          !isExcludedArtistTrack(r.trackName!, r.collectionName ?? ''),
       )
+      // Stable sort preserves Apple Music's native popularity ranking within studio tracks
+      // while pushing remixes/acoustics behind studio originals.
       .sort((a, b) => versionSortRank(a.trackName) - versionSortRank(b.trackName))
 
     const seen = new Set<string>()
+    const rawAccepted: ItunesArtistLookupSong[] = []
     const out: Array<{ id: number; title: string; artist: string; primaryGenre: string; releaseYear?: number }> = []
     for (const r of songs) {
       if (!verifyHydratedTrackMatch({ title: r.trackName, artist: r.artistName }, expectedArtist)) continue
@@ -676,6 +764,7 @@ async function fetchItunesSongsByAppleArtistId(
       const key = `${normalizeArtistToken(r.artistName)}|${normalizeTrackTitle(r.trackName)}`
       if (seen.has(key)) continue
       seen.add(key)
+      rawAccepted.push(r)
       out.push({
         id: r.trackId,
         title: r.trackName,
@@ -684,6 +773,7 @@ async function fetchItunesSongsByAppleArtistId(
         releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
       })
     }
+    primeItunesLookupCache(rawAccepted)
     return out
   } catch {
     return []
@@ -734,11 +824,76 @@ export async function buildArtistsGroup(options: {
     }
   }
 
-  // Stage 1b: Pick the best candidate per artist using group genre affinity, then fetch top tracks
+  // Stage 1b: Pick the best candidate per artist using group genre affinity
   const matchedArtists = artists.map((artist, i) =>
     pickBestStatsFmArtistCandidate(artist, candidateLists[i], groupGenreWeights),
   )
 
+  const resolvedRows = new Map<
+    number,
+    { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
+  >()
+  const acceptedPerArtist = new Map<string, number>()
+  const seenHydratedKeys = new Set<string>()
+  const seenBaseArtistTitleKeys = new Set<string>()
+
+  // Stage 2 (PRIMARY): Popularity-ranked Apple Music Artist Lookup for every matched artist.
+  // Apple Music /lookup?id=<artistId>&entity=song&limit=200 returns songs ranked by true Apple Music
+  // popularity with live preview URLs directly (avoiding stats.fm's unsorted insertion order and
+  // Spotify->Apple Music crosswalk mismatches), while filtering out live/livestream/unplugged clutter.
+  const APPLE_LOOKUP_CONCURRENCY = 4
+  const appleLookupTargets: Array<{ artistName: string; appleArtistId: string; tags: string[] }> = []
+  for (let i = 0; i < artists.length; i++) {
+    const matched = matchedArtists[i]
+    const appleArtistId = matched?.externalIds?.appleMusic?.[0]
+    if (appleArtistId && /^\d+$/.test(appleArtistId)) {
+      appleLookupTargets.push({
+        artistName: artists[i],
+        appleArtistId,
+        tags: matched?.genres ?? [],
+      })
+    }
+  }
+
+  for (let i = 0; i < appleLookupTargets.length; i += APPLE_LOOKUP_CONCURRENCY) {
+    const batch = appleLookupTargets.slice(i, i + APPLE_LOOKUP_CONCURRENCY)
+    onProgress?.({
+      message: `Loading top songs (${Math.min(i + batch.length, appleLookupTargets.length)}/${appleLookupTargets.length} artists)...`,
+      pct: 28 + Math.round(((i + batch.length * 0.5) / Math.max(1, appleLookupTargets.length)) * 42),
+    })
+
+    const results = await Promise.all(
+      batch.map((target) =>
+        fetchItunesSongsByAppleArtistId(target.appleArtistId, target.artistName, cutoffYear),
+      ),
+    )
+
+    for (let j = 0; j < batch.length; j++) {
+      const target = batch[j]
+      const artistKey = normalizeArtistToken(target.artistName)
+      for (const song of results[j]) {
+        const dedupeKey = `${normalizeArtistToken(song.artist)}|${normalizeTrackTitle(song.title)}`
+        const baseKey = `${artistKey}|${normalizeTrackTitle(song.title)}`
+        if (seenHydratedKeys.has(dedupeKey) || seenBaseArtistTitleKeys.has(baseKey) || resolvedRows.has(song.id)) {
+          continue
+        }
+        seenHydratedKeys.add(dedupeKey)
+        seenBaseArtistTitleKeys.add(baseKey)
+        acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
+        resolvedRows.set(song.id, {
+          id: song.id,
+          listenerMask: 0,
+          primaryGenre: song.primaryGenre,
+          tags: target.tags,
+          releaseYear: song.releaseYear,
+        })
+      }
+    }
+  }
+
+  // Stage 2b (SECONDARY SUPPLEMENT): Fetch stats.fm artist tracks to catch featured collabs and
+  // official remixes not listed under the artist's primary Apple Music catalog, skipping anything
+  // already covered by Stage 2 or excluded as live/spam.
   const directCandidates = new Map<
     number,
     { expectedArtist: string; expectedTitle: string; tags: string[] }
@@ -750,8 +905,8 @@ export async function buildArtistsGroup(options: {
       (_, j) => i + j,
     )
     onProgress?.({
-      message: `Finding top songs (${Math.min(i + batchIndices.length, artists.length)}/${artists.length} artists)...`,
-      pct: 28 + Math.round(((i + batchIndices.length * 0.5) / Math.max(1, artists.length)) * 34),
+      message: `Checking collabs & remixes (${Math.min(i + batchIndices.length, artists.length)}/${artists.length} artists)...`,
+      pct: 70 + Math.round(((i + batchIndices.length * 0.5) / Math.max(1, artists.length)) * 12),
     })
 
     const trackLists = await Promise.all(
@@ -765,30 +920,23 @@ export async function buildArtistsGroup(options: {
     for (let j = 0; j < batchIndices.length; j++) {
       const artistIdx = batchIndices[j]
       const artistName = artists[artistIdx]
+      const artistKey = normalizeArtistToken(artistName)
       const matched = matchedArtists[artistIdx]
-      const tracks = trackLists[j]
-      for (const item of tracks) {
-        if (!directCandidates.has(item.id)) {
-          directCandidates.set(item.id, {
-            expectedArtist: artistName,
-            expectedTitle: item.title,
-            tags: matched?.genres ?? [],
-          })
-        }
+      for (const item of trackLists[j]) {
+        if (resolvedRows.has(item.id) || directCandidates.has(item.id)) continue
+        const baseKey = `${artistKey}|${normalizeTrackTitle(item.title)}`
+        if (seenBaseArtistTitleKeys.has(baseKey)) continue
+        directCandidates.set(item.id, {
+          expectedArtist: artistName,
+          expectedTitle: item.title,
+          tags: matched?.genres ?? [],
+        })
       }
     }
   }
 
-  const resolvedRows = new Map<
-    number,
-    { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
-  >()
-  const acceptedPerArtist = new Map<string, number>()
-  const seenHydratedKeys = new Set<string>()
-
-  // Stage 2: Batch-verify all direct Apple Music IDs (80 IDs per request) AND confirm artist/remix match
   if (directCandidates.size > 0) {
-    onProgress?.({ message: 'Preparing audio previews & genres...', pct: 68 })
+    onProgress?.({ message: 'Preparing audio previews & genres...', pct: 82 })
     const compactBatch: CompactTrack[] = Array.from(directCandidates.keys()).map((id) => ({
       id,
       genreMask: 0,
@@ -797,14 +945,15 @@ export async function buildArtistsGroup(options: {
     const hydrated = await hydrateCompactTracks(compactBatch, [], (loaded, total) => {
       const ratio = total > 0 ? loaded / total : 1
       onProgress?.({
-        message: `Loading previews (${loaded}/${total})...`,
-        pct: 68 + Math.round(ratio * 16),
+        message: `Loading extra previews (${loaded}/${total})...`,
+        pct: 82 + Math.round(ratio * 10),
       })
     })
 
     for (const h of hydrated) {
       const meta = directCandidates.get(h.id)
       if (!meta) continue
+      if (isExcludedArtistTrack(h.title, h.album)) continue
       if (!verifyHydratedTrackMatch(h, meta.expectedArtist, meta.expectedTitle)) {
         // Reject bad stats.fm Apple Music crosswalks (e.g. a remix resolving to the non-remix original)
         continue
@@ -813,9 +962,13 @@ export async function buildArtistsGroup(options: {
         continue
       }
       const dedupeKey = `${normalizeArtistToken(h.artist)}|${normalizeTrackTitle(h.title)}`
-      if (seenHydratedKeys.has(dedupeKey)) continue
       const artistKey = normalizeArtistToken(meta.expectedArtist)
+      const baseKey = `${artistKey}|${normalizeTrackTitle(h.title)}`
+      if (seenHydratedKeys.has(dedupeKey) || seenBaseArtistTitleKeys.has(baseKey) || resolvedRows.has(h.id)) {
+        continue
+      }
       seenHydratedKeys.add(dedupeKey)
+      seenBaseArtistTitleKeys.add(baseKey)
       acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
 
       resolvedRows.set(h.id, {
@@ -828,65 +981,49 @@ export async function buildArtistsGroup(options: {
     }
   }
 
-  // Stage 2b: Enrich directly from Apple Music Artist Lookup for smaller lists (<= 20 artists)
-  // AND any artist in larger lists that stats.fm returned 0 Apple Music track IDs for.
-  const appleArtistEnrichTargets: Array<{ artistName: string; appleArtistId: string; tags: string[] }> = []
-  for (let i = 0; i < artists.length; i++) {
-    const artistName = artists[i]
-    const matched = matchedArtists[i]
-    const appleArtistId = matched?.externalIds?.appleMusic?.[0]
-    if (!appleArtistId || !/^\d+$/.test(appleArtistId)) continue
-    const artistKey = normalizeArtistToken(artistName)
-    if (artists.length <= 20 || (acceptedPerArtist.get(artistKey) ?? 0) === 0) {
-      appleArtistEnrichTargets.push({
-        artistName,
-        appleArtistId,
-        tags: matched?.genres ?? [],
-      })
-    }
-  }
-
-  for (let i = 0; i < appleArtistEnrichTargets.length; i++) {
-    const target = appleArtistEnrichTargets[i]
-    onProgress?.({
-      message: `Loading full catalog for ${target.artistName}...`,
-      pct: 84 + Math.round(((i + 1) / Math.max(1, appleArtistEnrichTargets.length)) * 8),
-    })
-    const catalogSongs = await fetchItunesSongsByAppleArtistId(
-      target.appleArtistId,
-      target.artistName,
-      cutoffYear,
-    )
-    const artistKey = normalizeArtistToken(target.artistName)
-    for (const song of catalogSongs) {
-      const dedupeKey = `${normalizeArtistToken(song.artist)}|${normalizeTrackTitle(song.title)}`
-      if (seenHydratedKeys.has(dedupeKey) || resolvedRows.has(song.id)) continue
-      seenHydratedKeys.add(dedupeKey)
-      acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
-      resolvedRows.set(song.id, {
-        id: song.id,
-        listenerMask: 0,
-        primaryGenre: song.primaryGenre,
-        tags: target.tags,
-        releaseYear: song.releaseYear,
-      })
-    }
-  }
-
-  // Stage 3: Polite iTunes Search fallback ONLY for artists that still have 0 tracks after stats.fm + Apple Artist Lookup
+  // Stage 3: Fallback ONLY for artists that still have 0 tracks. Resolve their Apple Music artist ID
+  // first so we still use popularity-ranked /lookup?entity=song rather than newest-first /search.
   const fallbackTargets = artists
-    .map((name, index) => ({ name, index }))
+    .map((artistName, index) => ({ name: artistName, index }))
     .filter((entry) => (acceptedPerArtist.get(normalizeArtistToken(entry.name)) ?? 0) === 0)
     .slice(0, 20)
   let consecutiveFailures = 0
   for (let i = 0; i < fallbackTargets.length; i++) {
-    const { name: artist } = fallbackTargets[i]
+    const { name: artist, index } = fallbackTargets[i]
+    const tags = matchedArtists[index]?.genres ?? []
     onProgress?.({
       message: `Searching remaining artists (${artist})...`,
-      pct: 86 + Math.round(((i + 1) / Math.max(1, fallbackTargets.length)) * 12),
+      pct: 92 + Math.round(((i + 1) / Math.max(1, fallbackTargets.length)) * 7),
     })
 
     try {
+      const foundAppleArtistId = await findAppleArtistIdByName(artist)
+      if (foundAppleArtistId) {
+        const catalogSongs = await fetchItunesSongsByAppleArtistId(foundAppleArtistId, artist, cutoffYear)
+        if (catalogSongs.length > 0) {
+          consecutiveFailures = 0
+          const artistKey = normalizeArtistToken(artist)
+          for (const song of catalogSongs) {
+            const dedupeKey = `${normalizeArtistToken(song.artist)}|${normalizeTrackTitle(song.title)}`
+            const baseKey = `${artistKey}|${normalizeTrackTitle(song.title)}`
+            if (seenHydratedKeys.has(dedupeKey) || seenBaseArtistTitleKeys.has(baseKey) || resolvedRows.has(song.id)) {
+              continue
+            }
+            seenHydratedKeys.add(dedupeKey)
+            seenBaseArtistTitleKeys.add(baseKey)
+            acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
+            resolvedRows.set(song.id, {
+              id: song.id,
+              listenerMask: 0,
+              primaryGenre: song.primaryGenre,
+              tags,
+              releaseYear: song.releaseYear,
+            })
+          }
+          continue
+        }
+      }
+
       const params = new URLSearchParams({
         term: artist,
         entity: 'song',
@@ -905,14 +1042,22 @@ export async function buildArtistsGroup(options: {
           trackId?: number
           trackName?: string
           artistName?: string
+          collectionName?: string
+          artworkUrl100?: string
           previewUrl?: string
           primaryGenreName?: string
           releaseDate?: string
+          trackViewUrl?: string
         }>
       }
 
       const seenTitles = new Set<string>()
-      for (const r of data.results ?? []) {
+      const rawFallbackAccepted: ItunesArtistLookupSong[] = []
+      const sortedResults = (data.results ?? [])
+        .filter((r) => r.trackId && r.trackName && r.artistName && r.previewUrl && !isExcludedArtistTrack(r.trackName, r.collectionName ?? ''))
+        .sort((a, b) => versionSortRank(a.trackName!) - versionSortRank(b.trackName!))
+
+      for (const r of sortedResults) {
         if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) continue
         const score = scoreItunesCandidate(r, artist, r.trackName)
         if (score < 60) continue
@@ -922,14 +1067,16 @@ export async function buildArtistsGroup(options: {
         const normTitle = normalizeTrackTitle(r.trackName)
         if (seenTitles.has(normTitle) || resolvedRows.has(r.trackId)) continue
         seenTitles.add(normTitle)
+        rawFallbackAccepted.push(r)
         resolvedRows.set(r.trackId, {
           id: r.trackId,
           listenerMask: 0,
           primaryGenre: r.primaryGenreName || 'Pop',
-          tags: [],
+          tags,
           releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
         })
       }
+      primeItunesLookupCache(rawFallbackAccepted)
     } catch {
       consecutiveFailures++
       if (consecutiveFailures >= 2 && resolvedRows.size > 0) break
