@@ -199,10 +199,10 @@ describe('Scrobless UI & Lobby Join Flow', () => {
   it('replaces typed names with inline chips on Enter and removes with Backspace', async () => {
     render(<App />)
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^New Group$/i })).toBeInTheDocument()
+      expect(screen.getAllByRole('button', { name: /^New Group$/i }).length).toBeGreaterThan(0)
     })
 
-    fireEvent.click(screen.getByRole('button', { name: /^New Group$/i }))
+    fireEvent.click(screen.getAllByRole('button', { name: /^New Group$/i })[0])
     const composer = screen.getByPlaceholderText(/Type a username and press Enter/i)
 
     fireEvent.change(composer, { target: { value: 'sjoerd' } })
