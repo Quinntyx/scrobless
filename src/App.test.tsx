@@ -142,6 +142,17 @@ describe('Scrobless UI & Lobby Join Flow', () => {
       expect(screen.getByRole('button', { name: /Test Friend Lobby/i })).toBeInTheDocument()
       expect(screen.getByText('7 seconds')).toBeInTheDocument()
     })
+
+    // Switching to Global and reloading stays on Global (does not snap back to Test Friend Lobby)
+    fireEvent.click(screen.getByRole('button', { name: /^Global$/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Global$/i })).toHaveAttribute('aria-pressed', 'true')
+    })
+    cleanup()
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Global$/i })).toHaveAttribute('aria-pressed', 'true')
+    })
   })
 
   it('evaluates red, yellow, and green guesses strictly from pool autocomplete and keeps Endless round across reload', async () => {

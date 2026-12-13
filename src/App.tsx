@@ -349,13 +349,14 @@ export function App() {
       }
     }
 
-    // No join link in URL: restore the user's last active joined lobby from localStorage
+    // No join link in URL: restore the explicitly active lobby if one was selected;
+    // otherwise stay on Global (never override Global with storedLobbies[0]).
     const storedLobbies = loadJoinedLobbies()
     const storedActiveId = loadActiveLobbyId()
     setJoinedLobbies(storedLobbies)
 
-    if (storedLobbies.length > 0) {
-      const target = storedLobbies.find((l) => l.id === storedActiveId) ?? storedLobbies[0]
+    if (storedActiveId) {
+      const target = storedLobbies.find((l) => l.id === storedActiveId)
       if (target) {
         activateSavedLobby(target)
         return
