@@ -710,8 +710,7 @@ async function fetchStatsFmTracksForArtistId(
   artistId: number,
   limit: number,
   expectedArtist: string,
-  minPopularity = 0,
-): Promise<Array<{ id: number; title: string; spotifyPopularity: number }>> {
+): Promise<Array<{ id: number; title: string }>> {
   try {
     // Note: stats.fm /artists/{id}/tracks returns HTTP 500 when `offset` is passed,
     // but accepts up to `limit=200` directly in a single request.
@@ -726,7 +725,6 @@ async function fetchStatsFmTracksForArtistId(
           t.name &&
           t.externalIds?.appleMusic?.[0] &&
           /^\d+$/.test(t.externalIds.appleMusic[0]) &&
-          (t.spotifyPopularity ?? 0) >= minPopularity &&
           !isExcludedArtistTrack(t.name, '', { expectedArtist }),
       )
       .sort((a, b) => {
@@ -736,14 +734,14 @@ async function fetchStatsFmTracksForArtistId(
       })
 
     const seenTitles = new Set<string>()
-    const tracks: Array<{ id: number; title: string; spotifyPopularity: number }> = []
+    const tracks: Array<{ id: number; title: string }> = []
     for (const t of items) {
       const titleKey = artistCatalogTitleKey(t.name!)
       if (!titleKey || seenTitles.has(titleKey)) continue
       seenTitles.add(titleKey)
       const numId = Number(t.externalIds!.appleMusic![0])
       if (Number.isFinite(numId) && numId > 0) {
-        tracks.push({ id: numId, title: t.name!, spotifyPopularity: t.spotifyPopularity ?? 0 })
+        tracks.push({ id: numId, title: t.name! })
       }
     }
     return tracks
@@ -1002,12 +1000,7 @@ export async function buildArtistsGroup(options: {
       batchIndices.map((idx) => {
         const matched = matchedArtists[idx]
         if (!matched?.id) return Promise.resolve([])
-        const artistName = artists[idx]
-        const alreadyLoaded = acceptedPerArtist.get(normalizeArtistToken(artistName)) ?? 0
-        // When Apple Music already provided a solid studio catalog, only pull genuinely popular
-        // collabs/remixes from stats.fm so 0-popularity deep cuts never pollute the pool.
-        const minPop = alreadyLoaded >= 15 ? 25 : 0
-        return fetchStatsFmTracksForArtistId(matched.id, statsFmLimit, artistName, minPop)
+        return fetchStatsFmTracksForArtistId(matched.id, statsFmLimit, artists[idx])
       }),
     )
 
