@@ -49,19 +49,27 @@ function readJsonCache<T>(key: string): Record<string, T> {
 
 function writeJsonCache<T>(key: string, data: Record<string, T>, maxEntries = 600): void {
   if (typeof window === 'undefined' || !window.localStorage) return
-  try {
+  const saveTrimmed = (limit: number) => {
     const keys = Object.keys(data)
-    if (keys.length > maxEntries) {
+    if (keys.length > limit) {
       const trimmed: Record<string, T> = {}
-      for (const k of keys.slice(keys.length - maxEntries)) {
+      for (const k of keys.slice(keys.length - limit)) {
         trimmed[k] = data[k]
       }
       window.localStorage.setItem(key, JSON.stringify(trimmed))
       return
     }
     window.localStorage.setItem(key, JSON.stringify(data))
+  }
+  try {
+    saveTrimmed(maxEntries)
   } catch {
-    // Ignore storage quota errors
+    // Retry with half the cache size if browser localStorage quota is tight
+    try {
+      saveTrimmed(Math.max(200, Math.floor(maxEntries / 2)))
+    } catch {
+      // Ignore storage quota errors
+    }
   }
 }
 
@@ -288,7 +296,7 @@ export async function hydrateCompactTracks(
   }
 
   if (missingIds.length > 0) {
-    writeJsonCache(LOOKUP_CACHE_KEY, lookupCache, 2500)
+    writeJsonCache(LOOKUP_CACHE_KEY, lookupCache, 6000)
   }
 
   const hydrated: Track[] = []

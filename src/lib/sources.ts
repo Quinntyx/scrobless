@@ -141,9 +141,9 @@ async function fetchStatsFmUserTracks(
   // Prefer historical window strictly ending at last completed Sunday UTC;
   // seamlessly fall back to range=months / lifetime for free or sparser accounts.
   const urls = [
-    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?after=${afterMs}&before=${cutoffMs}&limit=60`,
-    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=months&limit=60`,
-    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=lifetime&limit=60`,
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?after=${afterMs}&before=${cutoffMs}&limit=200`,
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=months&limit=200`,
+    `https://api.stats.fm/api/v1/users/${encoded}/top/tracks?range=lifetime&limit=200`,
   ]
 
   let items: StatsFmTrackItem[] = []
@@ -195,7 +195,6 @@ export async function buildStatsFmGroup(options: {
   const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
   const seed = options.seed ?? generateChallengeSeed()
   const cutoffMs = cutoffTs * 1000
-  const targetPoolSize = 120
 
   interface CandidateWithDirectId {
     artist: string
@@ -264,27 +263,15 @@ export async function buildStatsFmGroup(options: {
     throw new Error('No public tracks found for those stats.fm accounts.')
   }
 
-  // Rank shared tracks first, then plays, balanced across artists
-  const ranked = Array.from(merged.values()).sort((a, b) => {
+  // Rank shared tracks first, then plays — keep the full uncapped pool across all accounts
+  const selected = Array.from(merged.values()).sort((a, b) => {
     const scoreA = a.listenerCount * 1000 + Math.min(a.playcount, 999)
     const scoreB = b.listenerCount * 1000 + Math.min(b.playcount, 999)
     if (scoreB !== scoreA) return scoreB - scoreA
     return `${a.artist}|${a.title}`.localeCompare(`${b.artist}|${b.title}`)
   })
 
-  const artistCounts = new Map<string, number>()
-  const selected: CandidateWithDirectId[] = []
-  const maxPerArtist = 6
-  for (const item of ranked) {
-    const firstArtist = extractArtists(item.artist, item.title)[0] || normalizeArtistToken(item.artist)
-    const c = artistCounts.get(firstArtist) ?? 0
-    if (c >= maxPerArtist) continue
-    artistCounts.set(firstArtist, c + 1)
-    selected.push(item)
-    if (selected.length >= targetPoolSize + 25) break
-  }
-
-  // Fast path: tracks with Apple Music IDs directly from stats.fm resolve in 1 batch lookup!
+  // Fast path: tracks with Apple Music IDs directly from stats.fm resolve in batched lookups
   onProgress?.({ message: 'Preparing audio previews & genres...', pct: 76 })
 
   const directItems = selected.filter((s) => s.appleMusicId !== null)
@@ -313,7 +300,6 @@ export async function buildStatsFmGroup(options: {
     }
     const matchedDirectIds = new Set<number>()
     for (const h of hydrated) {
-      if (resolvedRows.size >= targetPoolSize) break
       const expected = directById.get(h.id)
       if (expected && !verifyHydratedTrackMatch(h, expected.artist, expected.title)) {
         // stats.fm Apple Music crosswalk pointed to a mismatched track or dropped a remix; retry via iTunes search
@@ -335,9 +321,10 @@ export async function buildStatsFmGroup(options: {
     }
   }
 
-  // Fill any remaining slots for tracks without Apple Music IDs via iTunes Search
-  for (let i = 0; i < fallbackItems.length && resolvedRows.size < targetPoolSize; i++) {
-    const cand = fallbackItems[i]
+  // Politely resolve a bounded batch of tracks missing direct Apple Music IDs via iTunes Search
+  const searchBatch = fallbackItems.slice(0, 20)
+  for (let i = 0; i < searchBatch.length; i++) {
+    const cand = searchBatch[i]
     const res = await resolveTrackOnItunes(cand.artist, cand.title, cand.tags)
     if (res && !resolvedRows.has(res.cached.id)) {
       resolvedRows.set(res.cached.id, {
@@ -350,7 +337,7 @@ export async function buildStatsFmGroup(options: {
     }
     onProgress?.({
       message: `Matching songs (${resolvedRows.size} ready)...`,
-      pct: 80 + Math.round(((i + 1) / Math.max(1, fallbackItems.length)) * 18),
+      pct: 80 + Math.round(((i + 1) / Math.max(1, searchBatch.length)) * 18),
     })
   }
 
@@ -598,14 +585,13 @@ async function searchStatsFmArtistCandidates(artistName: string): Promise<StatsF
 
 async function fetchStatsFmTracksForArtistId(
   artistId: number,
-  perArtist: number,
+  maxPages: number,
 ): Promise<Array<{ id: number; title: string }>> {
   try {
-    const pages = perArtist > 80 ? [0, 100] : [0]
     const allItems: StatsFmArtistTrack[] = []
-    for (const offset of pages) {
+    for (let page = 0; page < maxPages; page++) {
       const tracksRes = await fetch(
-        `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100&offset=${offset}`,
+        `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100&offset=${page * 100}`,
       )
       if (!tracksRes.ok) break
       const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
@@ -623,7 +609,6 @@ async function fetchStatsFmTracksForArtistId(
       )
       .sort((a, b) => (b.spotifyPopularity ?? 0) - (a.spotifyPopularity ?? 0))
 
-    // Fetch a small buffer (+3) so post-hydration verification can drop any bad crosswalk IDs cleanly
     const seenTitles = new Set<string>()
     const tracks: Array<{ id: number; title: string }> = []
     for (const t of items) {
@@ -633,7 +618,6 @@ async function fetchStatsFmTracksForArtistId(
       const numId = Number(t.externalIds!.appleMusic![0])
       if (Number.isFinite(numId) && numId > 0) {
         tracks.push({ id: numId, title: t.name! })
-        if (tracks.length >= perArtist + 3) break
       }
     }
     return tracks
@@ -653,11 +637,8 @@ export async function buildArtistsGroup(options: {
   const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
   const seed = options.seed ?? generateChallengeSeed()
   const cutoffYear = cutoffTs > 0 ? new Date(cutoffTs * 1000).getUTCFullYear() : undefined
-  const maxTotalTracks = 1000
-  const perArtist =
-    artists.length <= 1
-      ? 200
-      : Math.max(5, Math.min(80, Math.floor(maxTotalTracks / artists.length)))
+  // Paginate deeper for smaller artist lists while keeping huge lists responsive; no artificial track count cap
+  const pagesPerArtist = artists.length <= 5 ? 5 : artists.length <= 20 ? 2 : 1
 
   const CONCURRENCY = 6
 
@@ -715,7 +696,7 @@ export async function buildArtistsGroup(options: {
       batchIndices.map((idx) => {
         const matched = matchedArtists[idx]
         if (!matched?.id) return Promise.resolve([])
-        return fetchStatsFmTracksForArtistId(matched.id, perArtist)
+        return fetchStatsFmTracksForArtistId(matched.id, pagesPerArtist)
       }),
     )
 
@@ -729,7 +710,6 @@ export async function buildArtistsGroup(options: {
         continue
       }
       for (const item of tracks) {
-        if (directCandidates.size >= maxTotalTracks + 160) break
         if (!directCandidates.has(item.id)) {
           directCandidates.set(item.id, {
             expectedArtist: artistName,
@@ -765,7 +745,6 @@ export async function buildArtistsGroup(options: {
 
     const seenHydratedKeys = new Set<string>()
     for (const h of hydrated) {
-      if (resolvedRows.size >= maxTotalTracks) break
       const meta = directCandidates.get(h.id)
       if (!meta) continue
       if (!verifyHydratedTrackMatch(h, meta.expectedArtist, meta.expectedTitle)) {
@@ -778,10 +757,8 @@ export async function buildArtistsGroup(options: {
       const dedupeKey = `${normalizeArtistToken(h.artist)}|${normalizeTrackTitle(h.title)}`
       if (seenHydratedKeys.has(dedupeKey)) continue
       const artistKey = normalizeArtistToken(meta.expectedArtist)
-      const prevCount = acceptedPerArtist.get(artistKey) ?? 0
-      if (prevCount >= perArtist) continue
       seenHydratedKeys.add(dedupeKey)
-      acceptedPerArtist.set(artistKey, prevCount + 1)
+      acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
 
       resolvedRows.set(h.id, {
         id: h.id,
@@ -805,7 +782,7 @@ export async function buildArtistsGroup(options: {
   // Stage 3: Polite iTunes Search fallback ONLY for artists missed by stats.fm (never crashes batch)
   const fallbackTargets = missedArtists.slice(0, 20)
   let consecutiveFailures = 0
-  for (let i = 0; i < fallbackTargets.length && resolvedRows.size < maxTotalTracks; i++) {
+  for (let i = 0; i < fallbackTargets.length; i++) {
     const { name: artist } = fallbackTargets[i]
     onProgress?.({
       message: `Searching remaining artists (${artist})...`,
@@ -817,7 +794,7 @@ export async function buildArtistsGroup(options: {
         term: artist,
         entity: 'song',
         attribute: 'artistTerm',
-        limit: '25',
+        limit: '50',
       })
       const res = await fetch(`https://itunes.apple.com/search?${params.toString()}`)
       if (!res.ok) {
@@ -838,16 +815,16 @@ export async function buildArtistsGroup(options: {
       }
 
       const seenTitles = new Set<string>()
-      let added = 0
       for (const r of data.results ?? []) {
         if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) continue
         const score = scoreItunesCandidate(r, artist, r.trackName)
         if (score < 60) continue
         if (!verifyHydratedTrackMatch({ title: r.trackName, artist: r.artistName }, artist)) continue
+        const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
+        if (cutoffYear && parsedYear && parsedYear > cutoffYear) continue
         const normTitle = normalizeTrackTitle(r.trackName)
         if (seenTitles.has(normTitle) || resolvedRows.has(r.trackId)) continue
         seenTitles.add(normTitle)
-        const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
         resolvedRows.set(r.trackId, {
           id: r.trackId,
           listenerMask: 0,
@@ -855,8 +832,6 @@ export async function buildArtistsGroup(options: {
           tags: [],
           releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
         })
-        added++
-        if (added >= perArtist || resolvedRows.size >= maxTotalTracks) break
       }
     } catch {
       consecutiveFailures++
