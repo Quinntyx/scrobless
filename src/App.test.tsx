@@ -126,12 +126,21 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
     expect(screen.getByText('2 seconds')).toBeInTheDocument()
 
+    // Start playing 2s snippet and skip mid-play -> playback stays active seamlessly into 7s
+    fireEvent.click(screen.getByRole('button', { name: /Play snippet/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Pause snippet/i })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    expect(screen.getByText('7 seconds')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Pause snippet/i })).toBeInTheDocument()
+
     // Reloading on base URL without hash restores the saved lobby and skips automatically
     cleanup()
     render(<App />)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /Test Friend Lobby/i })).toBeInTheDocument()
-      expect(screen.getByText('2 seconds')).toBeInTheDocument()
+      expect(screen.getByText('7 seconds')).toBeInTheDocument()
     })
   })
 
@@ -189,12 +198,14 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Submit$/i }))
     expect(screen.getByText('Just the Way You Are - Bruno Mars').closest('.guess-row')).toHaveClass('yellow')
 
-    // 3) Green guess (Die With A Smile)
+    // 3) Green guess (Die With A Smile) on attempt #3 -> marker stays at 2 seconds (not 15 seconds!)
     fireEvent.change(input, { target: { value: 'Die With' } })
     const winOpt = await screen.findByRole('option', { name: /Die With A Smile/i })
     fireEvent.click(winOpt)
     fireEvent.click(screen.getByRole('button', { name: /^Submit$/i }))
     expect(screen.getByText('Die With A Smile - Lady Gaga & Bruno Mars').closest('.guess-row')).toHaveClass('green')
+    expect(screen.getByText('2 seconds')).toBeInTheDocument()
+    expect(screen.queryByText('15 seconds')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Share$/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /^Results$/i })).toBeInTheDocument()
 

@@ -437,12 +437,29 @@ export function App() {
   }, [mode, genre, selectedDateKey, selectedEndlessRound, fingerprint])
 
   const unlockedSeconds = useMemo(() => {
-    if (currentRoundState.outcome !== 'playing') {
+    if (currentRoundState.outcome === 'won') {
+      // Keep the timeline marker at the exact duration unlocked when solved
+      const solvedIdx = Math.max(
+        0,
+        Math.min(currentRoundState.guesses.length - 1, STAGE_DURATIONS.length - 1),
+      )
+      return STAGE_DURATIONS[solvedIdx]
+    }
+    if (currentRoundState.outcome === 'lost') {
       return TOTAL_CLIP_SECONDS
     }
     const stageIdx = Math.min(currentRoundState.guesses.length, STAGE_DURATIONS.length - 1)
     return STAGE_DURATIONS[stageIdx]
   }, [currentRoundState])
+
+  // Seamlessly extend the live stopping boundary if audio is playing when a skip/miss unlocks more time
+  useEffect(() => {
+    if (audio.isPlaying) {
+      audio.setLimit(
+        currentRoundState.outcome === 'playing' ? unlockedSeconds : TOTAL_CLIP_SECONDS,
+      )
+    }
+  }, [audio, unlockedSeconds, currentRoundState.outcome])
 
   const persistRound = useCallback(
     (nextRound: RoundState) => {
@@ -504,7 +521,12 @@ export function App() {
     }
 
     setSelectedCandidate(null)
-    audio.stop()
+    if (outcome !== 'playing') {
+      audio.stop()
+    } else {
+      const nextStageIdx = Math.min(nextGuesses.length, STAGE_DURATIONS.length - 1)
+      audio.setLimit(STAGE_DURATIONS[nextStageIdx])
+    }
     persistRound(nextRound)
 
     if (outcome === 'won') {
@@ -534,7 +556,12 @@ export function App() {
     }
 
     setSelectedCandidate(null)
-    audio.stop()
+    if (outcome !== 'playing') {
+      audio.stop()
+    } else {
+      const nextStageIdx = Math.min(nextGuesses.length, STAGE_DURATIONS.length - 1)
+      audio.setLimit(STAGE_DURATIONS[nextStageIdx])
+    }
     persistRound(nextRound)
 
     if (outcome === 'lost') {
@@ -758,7 +785,11 @@ export function App() {
             <AudioTimeline
               unlockedSeconds={unlockedSeconds}
               currentTime={audio.currentTime}
-              onBarClick={() => audio.toggle(unlockedSeconds)}
+              onBarClick={() =>
+                audio.toggle(
+                  currentRoundState.outcome === 'playing' ? unlockedSeconds : TOTAL_CLIP_SECONDS,
+                )
+              }
             />
 
             {currentRoundState.outcome === 'playing' ? (

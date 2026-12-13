@@ -20,9 +20,13 @@ export function BottomModeStrip({
   onOpenChallengeModal,
   onCopyMagicLink,
 }: BottomModeStripProps) {
+  const usersJoined = users.join(', ')
+  const sameAsName = challengeName.trim().toLowerCase() === usersJoined.trim().toLowerCase()
   const caption = isStarterMix
     ? 'STARTER MIX · CLICK NEW GROUP TO ADD YOUR FRIENDS'
-    : `${challengeName} · ${users.join(', ')}`
+    : sameAsName || !usersJoined
+      ? challengeName
+      : `${challengeName} · ${usersJoined}`
 
   return (
     <section className="bottom-strip-section" aria-label="Game modes and challenge sharing">

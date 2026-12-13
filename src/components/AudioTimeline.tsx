@@ -7,7 +7,7 @@ interface AudioTimelineProps {
 }
 
 /**
- * Visual percentages matching Songless's exact segmented bar proportions so the 0.1s and 0.5s
+ * Visual percentages matching Songless's segmented bar proportions so the 0.1s and 0.5s
  * slivers remain crisp and visible at the left edge, scaling smoothly to 15 seconds.
  */
 const VISUAL_BREAKPOINTS_PCT = [1.4, 4.2, 13.3, 45.0, 100.0]
@@ -38,19 +38,19 @@ function formatSecondsLabel(seconds: number): string {
 
 export function AudioTimeline({ unlockedSeconds, currentTime, onBarClick }: AudioTimelineProps) {
   const unlockedPct = secondsToVisualPct(unlockedSeconds)
-  const progressPct = secondsToVisualPct(Math.min(currentTime, unlockedSeconds))
+  const progressPct = secondsToVisualPct(currentTime)
 
-  const markerAlignClass =
+  // Keep the triangle caret pinned precisely on the boundary; align only the text label near edges
+  const labelAlignClass =
     unlockedPct >= 88 ? ' align-right' : unlockedPct <= 10 ? ' align-left' : ''
 
   return (
     <div className="timeline-section">
       <div className="timeline-marker-row">
-        <div
-          className={`timeline-marker${markerAlignClass}`}
-          style={{ left: `${unlockedPct}%` }}
-        >
-          <span className="timeline-marker-label">{formatSecondsLabel(unlockedSeconds)}</span>
+        <div className="timeline-caret-anchor" style={{ left: `${unlockedPct}%` }}>
+          <span className={`timeline-marker-label${labelAlignClass}`}>
+            {formatSecondsLabel(unlockedSeconds)}
+          </span>
           <span className="timeline-marker-caret" />
         </div>
       </div>

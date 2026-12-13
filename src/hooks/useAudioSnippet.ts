@@ -8,11 +8,15 @@ export interface AudioSnippetControls {
   play: (limitSeconds: number) => void
   stop: () => void
   toggle: (limitSeconds: number) => void
+  /** Dynamically updates the stopping boundary while playing without interrupting playback */
+  setLimit: (limitSeconds: number) => void
 }
 
 /**
- * Plays an audio preview strictly from t = 0 up to `limitSeconds`, stopping with
- * requestAnimationFrame precision so even 0.1s and 0.5s Songless snippets cut cleanly.
+ * Plays an audio preview from t = 0 up to `limitSeconds`, stopping with
+ * requestAnimationFrame precision so even 0.1s and 0.5s snippets cut cleanly.
+ * Calling `setLimit(nextSeconds)` while playing extends the stop boundary seamlessly
+ * from the current playhead position without pausing or restarting.
  */
 export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetControls {
   const audioRef = useRef<HTMLAudioElement | null>(null)
@@ -49,7 +53,10 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
     setCurrentTime(0)
   }, [cancelRaf])
 
-  // Recreate audio element whenever previewUrl changes
+  const setLimit = useCallback((limitSeconds: number) => {
+    limitRef.current = limitSeconds
+  }, [])
+
   useEffect(() => {
     stop()
     setError(null)
@@ -65,12 +72,14 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
 
     const handleEnded = () => {
       cancelRaf()
+      startWallRef.current = null
       setIsPlaying(false)
       setCurrentTime(0)
     }
 
     const handleError = () => {
       cancelRaf()
+      startWallRef.current = null
       setIsPlaying(false)
       setIsLoading(false)
       setError('Audio preview unavailable for this track.')
@@ -117,7 +126,6 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
           return
         }
 
-        // Combine media clock with wall-clock guard for sub-second precision (0.1s / 0.5s)
         const now = performance.now()
         if (startWallRef.current === null && a.currentTime > 0) {
           startWallRef.current = now - a.currentTime * 1000
@@ -188,5 +196,6 @@ export function useAudioSnippet(previewUrl: string | undefined): AudioSnippetCon
     play,
     stop,
     toggle,
+    setLimit,
   }
 }
