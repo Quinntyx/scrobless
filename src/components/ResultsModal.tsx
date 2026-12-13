@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { ArrowRight, Check, Copy, Pause, Play, X } from 'lucide-react'
+import { ArrowRight, Check, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
 import type { GameMode, GenreKey, RoundState, Track } from '../types'
+import { GENRE_TABS } from '../lib/genres'
 import { computePersonalStats } from '../lib/stats'
 import { GuessDistributionCard } from './GuessDistributionCard'
 
@@ -22,21 +23,16 @@ interface ResultsModalProps {
   onClose: () => void
 }
 
-function formatSec(sec: number): string {
-  const s = Math.max(0, Math.floor(sec))
-  const m = Math.floor(s / 60)
-  const rem = String(s % 60).padStart(2, '0')
-  return `${m}:${rem}`
-}
-
 export function ResultsModal({
   track,
   roundState,
   mode,
+  genre,
+  dateKey,
+  endlessRound,
   challengeName,
   challengeFingerprint,
   isPlayingFull,
-  currentTime,
   copied,
   onToggleFullPreview,
   onShare,
@@ -45,6 +41,7 @@ export function ResultsModal({
 }: ResultsModalProps) {
   const [scope, setScope] = useState<'group' | 'all'>('group')
   const won = roundState.outcome === 'won'
+  const genreLabel = GENRE_TABS.find((t) => t.key === genre)?.label ?? 'Top Hits'
 
   useEffect(() => {
     const prev = document.body.style.overflow
@@ -66,43 +63,78 @@ export function ResultsModal({
   const allStats = useMemo(() => computePersonalStats(), [])
   const activeStats = scope === 'group' ? groupStats : allStats
 
-  const solvedTries = won ? (Math.max(1, Math.min(5, roundState.guesses.length)) as 1 | 2 | 3 | 4 | 5) : 'X'
-  const progressPct = Math.min(100, Math.round((currentTime / 30) * 100))
+  const solvedTries = won
+    ? (Math.max(1, Math.min(5, roundState.guesses.length)) as 1 | 2 | 3 | 4 | 5)
+    : 'X'
+
+  const showListeners =
+    track.listeners.length > 0 &&
+    !track.listeners[0].startsWith('demo_') &&
+    !track.listeners.every((l) => track.artist.toLowerCase().includes(l.toLowerCase()))
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Round results" onClick={onClose}>
-      <div className="results-modal-card" onClick={(e) => e.stopPropagation()}>
-        <div className={`results-banner ${won ? 'won' : 'lost'}`}>
-          <h2 className="results-banner-title">{won ? 'You Won!' : 'Out of Tries'}</h2>
-          <button
-            type="button"
-            className="results-banner-close"
-            aria-label="Close"
-            onClick={onClose}
-          >
+      <div className="modal-card" style={{ maxWidth: 460 }} onClick={(e) => e.stopPropagation()}>
+        <div className="modal-header" style={{ marginBottom: 6 }}>
+          <h2 className="modal-title">
+            {won ? `Got it in ${roundState.guesses.length}!` : 'Better luck next track'}
+          </h2>
+          <button type="button" className="modal-close-btn" aria-label="Close" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
 
-        <div className="results-body">
-          <div className="results-eyebrow">THE SONG WAS</div>
-          <div className="results-song-line">
-            {track.title} - {track.artist}
-          </div>
+        <div style={{ fontSize: '0.76rem', color: '#8b9197', marginBottom: 14 }}>
+          {challengeName} · {genreLabel} ·{' '}
+          {mode === 'daily' ? `Daily (${dateKey})` : `Endless #${endlessRound}`}
+        </div>
 
-          {track.listeners.length > 0 &&
-            !track.listeners[0].startsWith('demo_') &&
-            !track.listeners.every((l) => track.artist.toLowerCase().includes(l.toLowerCase())) && (
-            <div className="results-listeners">
-              {track.listeners.map((u) => (
+        <div className="result-track-card">
+          {track.artworkUrl ? (
+            <img src={track.artworkUrl} alt={track.title} className="result-track-art" />
+          ) : (
+            <div className="result-track-art" />
+          )}
+          <div className="result-track-info">
+            <div className="result-track-title">{track.title}</div>
+            <div className="result-track-artist">{track.artist}</div>
+            {track.album && <div className="result-track-album">{track.album}</div>}
+          </div>
+          <button
+            type="button"
+            className={`play-circle-btn${isPlayingFull ? ' playing' : ''}`}
+            style={{ width: 42, height: 42, flexShrink: 0 }}
+            aria-label={isPlayingFull ? 'Pause full preview' : 'Play full 30s preview'}
+            onClick={onToggleFullPreview}
+          >
+            {isPlayingFull ? <Pause size={17} /> : <Play size={17} style={{ marginLeft: 2 }} />}
+          </button>
+        </div>
+
+        {(showListeners || track.trackViewUrl) && (
+          <div className="tag-row" style={{ marginBottom: 14 }}>
+            {showListeners &&
+              track.listeners.map((u) => (
                 <span key={u} className="tag-chip accent">
                   @{u}
                 </span>
               ))}
-            </div>
-          )}
+            {track.trackViewUrl && (
+              <a
+                href={track.trackViewUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="tag-chip"
+                style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                Apple Music <ExternalLink size={11} />
+              </a>
+            )}
+          </div>
+        )}
 
-          <div className="results-scope-pills" role="tablist" aria-label="Stats scope">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+          <div className="results-scope-pills" style={{ marginBottom: 0 }} role="tablist" aria-label="Stats scope">
             <button
               type="button"
               role="tab"
@@ -122,78 +154,37 @@ export function ResultsModal({
               All Groups
             </button>
           </div>
+          <span style={{ fontSize: '0.76rem', color: '#9ba2a8', fontWeight: 600 }}>
+            Avg {activeStats.averageGuesses !== null ? activeStats.averageGuesses.toFixed(1) : '—'} ·{' '}
+            {activeStats.winRate}%
+          </span>
+        </div>
 
-          <div className="results-summary-box">
-            <div className="results-stat-col">
-              <div className="results-stat-label">Solved in</div>
-              <div className="results-stat-value">{solvedTries}</div>
-            </div>
-            <div className="results-stat-divider" />
-            <div className="results-stat-col">
-              <div className="results-stat-label">Average</div>
-              <div className="results-stat-value">
-                {activeStats.averageGuesses !== null ? activeStats.averageGuesses.toFixed(1) : '—'}
-              </div>
-            </div>
-            <div className="results-stat-divider" />
-            <div className="results-stat-col">
-              <div className="results-stat-label">Win %</div>
-              <div className="results-stat-value">{activeStats.winRate}%</div>
-            </div>
-          </div>
+        <GuessDistributionCard
+          stats={activeStats}
+          scopeLabel={scope === 'group' ? challengeName : 'All Groups'}
+          highlightBucket={solvedTries}
+        />
 
-          <GuessDistributionCard
-            stats={activeStats}
-            scopeLabel={scope === 'group' ? challengeName : 'All Groups'}
-            highlightBucket={solvedTries}
-          />
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button
+            type="button"
+            className={`action-btn ${won ? 'primary' : 'danger'}`}
+            onClick={onShare}
+          >
+            {copied ? <Check size={14} /> : <Copy size={14} />}
+            {copied ? 'Copied!' : 'Share Result'}
+          </button>
 
-          <div className="results-audio-pill">
-            <button
-              type="button"
-              className="results-audio-play"
-              aria-label={isPlayingFull ? 'Pause full preview' : 'Play full 30s preview'}
-              onClick={onToggleFullPreview}
-            >
-              {isPlayingFull ? <Pause size={15} /> : <Play size={15} style={{ marginLeft: 2 }} />}
+          {mode === 'endless' && onNextEndless ? (
+            <button type="button" className="action-btn secondary" onClick={onNextEndless}>
+              Next <ArrowRight size={14} />
             </button>
-            <div className="results-audio-track">
-              <div className="results-audio-fill" style={{ width: `${progressPct}%` }} />
-            </div>
-            <span className="results-audio-time">{formatSec(currentTime)} / 0:30</span>
-            {track.artworkUrl && (
-              <img src={track.artworkUrl} alt="" className="results-audio-thumb" />
-            )}
-          </div>
-
-          <div className="results-actions-row">
-            <button
-              type="button"
-              className={`action-btn ${won ? 'secondary' : 'danger'}`}
-              onClick={onShare}
-            >
-              {copied ? <Check size={14} /> : <Copy size={14} />}
-              {copied ? 'Copied!' : 'Share'}
+          ) : (
+            <button type="button" className="action-btn secondary" onClick={onClose}>
+              Done
             </button>
-
-            {mode === 'endless' && onNextEndless ? (
-              <button
-                type="button"
-                className={`action-btn ${won ? 'primary' : 'secondary'}`}
-                onClick={onNextEndless}
-              >
-                Next <ArrowRight size={14} />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className={`action-btn ${won ? 'primary' : 'secondary'}`}
-                onClick={onClose}
-              >
-                Done
-              </button>
-            )}
-          </div>
+          )}
         </div>
       </div>
     </div>
