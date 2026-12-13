@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import App from './App'
+import { encodeChallenge } from './lib/magicLink'
+import { GENRE_BITS } from './lib/genres'
+import type { ChallengePayload } from './types'
+
+const MOCK_TRACKS = [
+  {
+    trackId: 1762656732,
+    trackName: 'Die With A Smile',
+    artistName: 'Lady Gaga & Bruno Mars',
+    collectionName: 'Die With A Smile - Single',
+    artworkUrl100: 'https://example.com/art1.jpg',
+    previewUrl: 'https://example.com/preview1.m4a',
+    primaryGenreName: 'Pop',
+  },
+  {
+    trackId: 576670459,
+    trackName: 'Just the Way You Are',
+    artistName: 'Bruno Mars',
+    collectionName: 'Doo-Wops & Hooligans',
+    artworkUrl100: 'https://example.com/art2.jpg',
+    previewUrl: 'https://example.com/preview2.m4a',
+    primaryGenreName: 'Pop',
+  },
+  {
+    trackId: 1050204626,
+    trackName: 'Photograph',
+    artistName: 'Ed Sheeran',
+    collectionName: 'x',
+    artworkUrl100: 'https://example.com/art3.jpg',
+    previewUrl: 'https://example.com/preview3.m4a',
+    primaryGenreName: 'Pop',
+  },
+]
+
+describe('Scrobless UI & Lobby Join Flow', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+    document.cookie = 'scrobless_endless_sync=; Max-Age=0; Path=/'
+    window.history.replaceState(null, '', '/')
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.includes('itunes.apple.com/lookup')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ resultCount: MOCK_TRACKS.length, results: MOCK_TRACKS }),
+          } as Response
+        }
+        if (url.includes('itunes.apple.com/search')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ resultCount: MOCK_TRACKS.length, results: MOCK_TRACKS }),
+          } as Response
+        }
+        return { ok: false, status: 404, json: async () => ({}) } as Response
+      }),
+    )
+
+    vi.stubGlobal(
+      'Audio',
+      class MockAudio {
+        preload = 'auto'
+        src = ''
+        paused = true
+        currentTime = 0
+        pause() {
+          this.paused = true
+        }
+        play() {
+          this.paused = false
+          return Promise.resolve()
+        }
+        addEventListener() {}
+        removeEventListener() {}
+      },
+    )
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('joins a lobby from a magic link, persists it to localStorage, strips the hash, and plays progressive skips', async () => {
+    const lobbyPayload: ChallengePayload = {
+      version: 1,
+      name: 'Test Friend Lobby',
+      seed: 123456,
+      period: 'weeks12',
+      cutoffTs: 1796601600,
+      users: ['alice', 'bob'],
+      tracks: [
+        { id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b11 },
+        { id: 576670459, genreMask: GENRE_BITS.pop, listenerMask: 0b01 },
+        { id: 1050204626, genreMask: GENRE_BITS.pop, listenerMask: 0b10 },
+      ],
+    }
+
+    const token = encodeChallenge(lobbyPayload)
+    window.history.replaceState(null, '', `/#c=${token}`)
+
+    render(<App />)
+
+    // Join link should be stripped back to clean base URL and lobby saved into switcher
+    await waitFor(() => {
+      expect(window.location.hash).toBe('')
+      expect(screen.getByRole('button', { name: /Test Friend Lobby/i })).toBeInTheDocument()
+    })
+
+    // Initial unlocked duration starts at 0.1 seconds
+    expect(screen.getByText('0.1 seconds')).toBeInTheDocument()
+
+    // Skip unlocks 0.5 seconds, then 2 seconds
+    fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+    expect(screen.getByText('Skipped')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    expect(screen.getByText('2 seconds')).toBeInTheDocument()
+
+    // Reloading on base URL without hash restores the saved lobby and skips automatically
+    cleanup()
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Test Friend Lobby/i })).toBeInTheDocument()
+      expect(screen.getByText('2 seconds')).toBeInTheDocument()
+    })
+  })
+
+  it('evaluates red, yellow, and green guesses and keeps synced Endless round across reload', async () => {
+    const singleTargetLobby: ChallengePayload = {
+      version: 1,
+      name: 'Color Check Lobby',
+      seed: 999,
+      period: 'weeks12',
+      cutoffTs: 1796601600,
+      users: ['alice'],
+      tracks: [{ id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b1 }],
+    }
+
+    const token = encodeChallenge(singleTargetLobby)
+    window.history.replaceState(null, '', `/#c=${token}`)
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/Search by title or artist/i)).toBeInTheDocument()
+    })
+
+    const input = screen.getByPlaceholderText(/Search by title or artist/i)
+
+    // 1) Red guess (Ed Sheeran - Photograph)
+    fireEvent.change(input, { target: { value: 'Photograph' } })
+    const photoOpt = await screen.findByRole('option', { name: /Photograph/i })
+    fireEvent.click(photoOpt)
+    fireEvent.click(screen.getByRole('button', { name: /^Submit$/i }))
+    expect(screen.getByText('Photograph - Ed Sheeran').closest('.guess-row')).toHaveClass('red')
+
+    // 2) Yellow guess (Bruno Mars overlaps with Lady Gaga & Bruno Mars)
+    fireEvent.change(input, { target: { value: 'Just the Way' } })
+    const brunoOpt = await screen.findByRole('option', { name: /Just the Way You Are/i })
+    fireEvent.click(brunoOpt)
+    fireEvent.click(screen.getByRole('button', { name: /^Submit$/i }))
+    expect(screen.getByText('Just the Way You Are - Bruno Mars').closest('.guess-row')).toHaveClass('yellow')
+
+    // 3) Green guess (Die With A Smile)
+    fireEvent.change(input, { target: { value: 'Die With' } })
+    const winOpt = await screen.findByRole('option', { name: /Die With A Smile/i })
+    fireEvent.click(winOpt)
+    fireEvent.click(screen.getByRole('button', { name: /^Submit$/i }))
+    expect(screen.getByText('Die With A Smile - Lady Gaga & Bruno Mars').closest('.guess-row')).toHaveClass('green')
+    expect(screen.getByRole('button', { name: /^Share$/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Results$/i })).toBeInTheDocument()
+
+    // Switch to Unlimited Mode and jump to round #3; reload must keep round #3 synced
+    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    const round3Btn = await screen.findByTitle('Endless Round #3')
+    fireEvent.click(round3Btn)
+    expect(document.cookie).toContain('scrobless_endless_sync=')
+
+    cleanup()
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Unlimited Mode/i })).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    await waitFor(() => {
+      expect(screen.getByTitle('Endless Round #3')).toHaveClass('selected')
+    })
+  })
+})

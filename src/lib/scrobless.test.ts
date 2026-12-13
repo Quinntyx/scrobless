@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest'
+import { evaluateGuess, extractArtists, normalizeTrackTitle } from './artistMatch'
+import { classifyGenreMask, GENRE_BITS } from './genres'
+import { parseLastfmUsernames, parseManualOrCsvTracks } from './lastfm'
+import {
+  decodeChallenge,
+  decodeListenerNames,
+  decodeLiveLobby,
+  encodeChallenge,
+  encodeLiveLobby,
+  getLastCompletedWeekCutoffTs,
+} from './magicLink'
+import { pickTrackForDateAndRound } from './prng'
+import type { ChallengePayload, Track } from '../types'
+
+describe('artistMatch & Songless evaluation rules', () => {
+  it('returns green on exact ID or normalized title + overlapping artist', () => {
+    const target = {
+      id: 1762656732,
+      title: 'Die With A Smile',
+      artist: 'Lady Gaga & Bruno Mars',
+    }
+
+    expect(evaluateGuess({ id: 1762656732, title: 'Die With A Smile', artist: 'Lady Gaga' }, target)).toBe('green')
+    expect(
+      evaluateGuess({ id: 999, title: 'Die With A Smile (Radio Edit)', artist: 'Lady Gaga' }, target),
+    ).toBe('green')
+  })
+
+  it('returns yellow when at least 1 contributing artist overlaps on a different song', () => {
+    const target = {
+      id: 1762656732,
+      title: 'Die With A Smile',
+      artist: 'Lady Gaga & Bruno Mars',
+    }
+
+    expect(
+      evaluateGuess({ id: 576670459, title: 'Just the Way You Are', artist: 'Bruno Mars' }, target),
+    ).toBe('yellow')
+    expect(
+      evaluateGuess({ id: 111, title: 'Bad Romance', artist: 'Lady Gaga' }, target),
+    ).toBe('yellow')
+  })
+
+  it('extracts featured artists from track titles for yellow overlap checks', () => {
+    const target = {
+      id: 1443160699,
+      title: 'Runaway (feat. Pusha T)',
+      artist: 'Kanye West',
+    }
+
+    expect(extractArtists(target.artist, target.title)).toContain('pusha t')
+    expect(
+      evaluateGuess({ id: 222, title: 'Numbers on the Boards', artist: 'Pusha T' }, target),
+    ).toBe('yellow')
+  })
+
+  it('returns red when neither title nor any artist overlaps', () => {
+    const target = {
+      id: 1762656732,
+      title: 'Die With A Smile',
+      artist: 'Lady Gaga & Bruno Mars',
+    }
+
+    expect(
+      evaluateGuess({ id: 1050204626, title: 'Photograph', artist: 'Ed Sheeran' }, target),
+    ).toBe('red')
+  })
+
+  it('preserves protected band names containing punctuation', () => {
+    expect(extractArtists('Tyler, The Creator')).toContain('tyler the creator')
+    expect(extractArtists('Simon & Garfunkel')).toContain('simon garfunkel')
+    expect(normalizeTrackTitle('Everlong (2011 Remaster)')).toBe('everlong')
+  })
+})
+
+describe('magicLink codec (serverless binary + live lobby)', () => {
+  it('round-trips a frozen challenge payload including >32-bit iTunes track IDs and cutoffTs', () => {
+    const payload: ChallengePayload = {
+      version: 1,
+      name: 'Friday Night Crew',
+      seed: 314159265,
+      period: 'weeks12',
+      cutoffTs: 1796601600,
+      users: ['alice', 'bob', 'charlie'],
+      tracks: [
+        { id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b101 },
+        { id: 6781024437, genreMask: GENRE_BITS.rock, listenerMask: 0b011 },
+        { id: 6800831452, genreMask: GENRE_BITS.edm | GENRE_BITS.pop, listenerMask: 0b111 },
+      ],
+    }
+
+    const token = encodeChallenge(payload)
+    const decoded = decodeChallenge(token)
+
+    expect(decoded).toEqual(payload)
+    expect(decodeListenerNames(decoded.tracks[0].listenerMask, decoded.users)).toEqual(['alice', 'charlie'])
+    expect(decodeListenerNames(decoded.tracks[1].listenerMask, decoded.users)).toEqual(['alice', 'bob'])
+  })
+
+  it('round-trips an ultra-short live lobby join link with historical cutoff', () => {
+    const config = {
+      version: 1 as const,
+      name: 'Office Scrobblers',
+      seed: 987654321,
+      weeks: 12,
+      cutoffTs: 1796601600,
+      maxTracks: 100,
+      users: ['alice', 'bob'],
+    }
+    const token = encodeLiveLobby(config)
+    expect(token.length).toBeLessThan(200)
+    expect(decodeLiveLobby(token)).toEqual(config)
+  })
+
+  it('locks historical week cutoff to a completed UTC Sunday strictly before now', () => {
+    const saturday = new Date('2026-12-12T23:00:00Z')
+    const cutoff = getLastCompletedWeekCutoffTs(saturday)
+    const cutoffDate = new Date(cutoff * 1000)
+    expect(cutoffDate.getUTCDay()).toBe(0) // Sunday 00:00 UTC
+    expect(cutoff).toBeLessThan(Math.floor(saturday.getTime() / 1000))
+  })
+})
+
+describe('deterministic date-seeded PRNG synchronization', () => {
+  const makeTrack = (id: number, genreMask: number): Track => ({
+    id,
+    title: `Track ${id}`,
+    artist: `Artist ${id}`,
+    artists: [`artist ${id}`],
+    album: '',
+    artworkUrl: '',
+    previewUrl: `https://example.com/${id}.m4a`,
+    primaryGenre: 'Pop',
+    genreMask,
+    listenerMask: 1,
+    listeners: ['alice'],
+  })
+
+  const poolA = [
+    makeTrack(101, GENRE_BITS.pop),
+    makeTrack(202, GENRE_BITS.pop),
+    makeTrack(303, GENRE_BITS.pop),
+    makeTrack(404, GENRE_BITS.rock),
+    makeTrack(505, GENRE_BITS.pop),
+  ]
+  const poolB = poolA.slice().reverse()
+
+  it('picks the identical Daily and Endless sequence across devices regardless of input ordering', () => {
+    for (let round = 0; round < 6; round++) {
+      const pickA = pickTrackForDateAndRound(poolA, 424242, 'top', '2026-12-12', round)
+      const pickB = pickTrackForDateAndRound(poolB, 424242, 'top', '2026-12-12', round)
+      expect(pickA?.id).toBe(pickB?.id)
+    }
+  })
+
+  it('does not repeat songs during a full pass of Daily (round 0) + Endless (rounds 1..N-1)', () => {
+    const seen = new Set<number>()
+    for (let round = 0; round < poolA.length; round++) {
+      const picked = pickTrackForDateAndRound(poolA, 424242, 'top', '2026-12-12', round)
+      expect(picked).not.toBeNull()
+      seen.add(picked!.id)
+    }
+    expect(seen.size).toBe(poolA.length)
+  })
+
+  it('filters strictly by genre category', () => {
+    const rockPick = pickTrackForDateAndRound(poolA, 424242, 'rock', '2026-12-12', 0)
+    expect(rockPick?.id).toBe(404)
+  })
+})
+
+describe('Last.fm parsing & genre classification', () => {
+  it('parses usernames from commas, newlines, handles, and profile URLs', () => {
+    const parsed = parseLastfmUsernames(
+      'alice, @bob\nhttps://www.last.fm/user/Charlie/library  ALICE',
+    )
+    expect(parsed).toEqual(['alice', 'bob', 'Charlie'])
+  })
+
+  it('parses manual Artist - Track lists and Last.fm CSV rows', () => {
+    const rows = parseManualOrCsvTracks(
+      'Lady Gaga - Bad Romance\n"The Killers","Hot Fuss","Mr. Brightside","12 Dec 2026"\n',
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows.map((r) => `${r.artist} - ${r.title}`)).toContain('Lady Gaga - Bad Romance')
+    expect(rows.map((r) => `${r.artist} - ${r.title}`)).toContain('The Killers - Mr. Brightside')
+  })
+
+  it('maps iTunes genres and Last.fm tags into Songless categories', () => {
+    expect(classifyGenreMask('Electronic', ['house', 'dance']) & GENRE_BITS.edm).toBeTruthy()
+    expect(classifyGenreMask('Alternative', ['indie rock']) & GENRE_BITS.rock).toBeTruthy()
+    expect(classifyGenreMask('Hip-Hop/Rap', ['rap']) & GENRE_BITS.hiphop).toBeTruthy()
+    expect(classifyGenreMask('Pop', ['synthpop']) & GENRE_BITS.pop).toBeTruthy()
+  })
+})

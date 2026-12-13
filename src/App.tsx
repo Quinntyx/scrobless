@@ -1,0 +1,910 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ArrowRight, Loader2, Pause, Play } from 'lucide-react'
+import type {
+  ChallengePayload,
+  DailyProgressMap,
+  EndlessProgressEntry,
+  GameMode,
+  GenreKey,
+  GuessEntry,
+  JoinedLobby,
+  LiveLobbyConfig,
+  RoundState,
+  SearchCandidate,
+  Track,
+} from './types'
+import { STARTER_CHALLENGE } from './data/starterChallenge'
+import { evaluateGuess } from './lib/artistMatch'
+import { GENRE_TABS, MAX_ATTEMPTS, STAGE_DURATIONS, TOTAL_CLIP_SECONDS, matchesGenre } from './lib/genres'
+import { hydrateCompactTracks } from './lib/itunes'
+import { buildChallengeFromCandidates, fetchGroupScrobbles, type BuildProgressUpdate } from './lib/lastfm'
+import {
+  buildLiveLobbyUrl,
+  buildMagicUrl,
+  decodeChallenge,
+  decodeLiveLobby,
+  encodeChallenge,
+  encodeLiveLobby,
+  getChallengeFingerprint,
+  parseChallengeHash,
+} from './lib/magicLink'
+import {
+  fnv1a32,
+  formatCountdownToMidnight,
+  getLocalDateKey,
+  getRecentDateKeys,
+  pickTrackForDateAndRound,
+} from './lib/prng'
+import {
+  loadActiveLobbyId,
+  loadDailyProgress,
+  loadEndlessProgress,
+  loadJoinedLobbies,
+  loadStoredLastfmApiKey,
+  removeJoinedLobby,
+  saveActiveLobbyId,
+  saveDailyRound,
+  saveEndlessProgress,
+  saveStoredLastfmApiKey,
+  upsertJoinedLobby,
+} from './lib/storage'
+import { useAudioSnippet } from './hooks/useAudioSnippet'
+import { Header } from './components/Header'
+import { LobbyBar } from './components/LobbyBar'
+import { GenreTabs } from './components/GenreTabs'
+import { GuessBoard } from './components/GuessBoard'
+import { AudioTimeline } from './components/AudioTimeline'
+import { GuessInput } from './components/GuessInput'
+import { PreviousDaysBar } from './components/PreviousDaysBar'
+import { BottomModeStrip } from './components/BottomModeStrip'
+import { ChallengeModal } from './components/ChallengeModal'
+import { ResultsModal } from './components/ResultsModal'
+import { HelpModal } from './components/HelpModal'
+import { MenuDrawer } from './components/MenuDrawer'
+
+function buildShareText(params: {
+  challengeName: string
+  mode: GameMode
+  genre: GenreKey
+  dateKey: string
+  endlessRound: number
+  guesses: GuessEntry[]
+  outcome: 'won' | 'lost'
+  shareUrl: string
+}): string {
+  const genreLabel = GENRE_TABS.find((t) => t.key === params.genre)?.label ?? 'Top Hits'
+  const header =
+    params.mode === 'daily'
+      ? `Scrobless (${params.challengeName}) · ${genreLabel} · ${params.dateKey}`
+      : `Scrobless (${params.challengeName}) · ${genreLabel} Endless #${params.endlessRound} · ${params.dateKey}`
+
+  const squares = params.guesses
+    .map((g) => {
+      if (g.status === 'green') return '🟩'
+      if (g.status === 'yellow') return '🟨'
+      if (g.status === 'red') return '🟥'
+      return '⬛'
+    })
+    .join('')
+
+  const icon = params.outcome === 'won' ? '🔊' : '🔇'
+  return `${header}\n${icon} ${squares}\n${params.shareUrl}`
+}
+
+function liveLobbyId(config: LiveLobbyConfig): string {
+  return `live_${fnv1a32(`${config.seed}|${config.cutoffTs}|${config.weeks}|${config.users.join(',')}`).toString(36)}`
+}
+
+export function App() {
+  const todayKey = useMemo(() => getLocalDateKey(), [])
+  const recentDateKeys = useMemo(() => getRecentDateKeys(8), [])
+
+  const [joinedLobbies, setJoinedLobbies] = useState<JoinedLobby[]>(() => loadJoinedLobbies())
+  const [activeLobbyId, setActiveLobbyId] = useState<string | null>(() => loadActiveLobbyId())
+
+  const [challenge, setChallenge] = useState<ChallengePayload>(STARTER_CHALLENGE)
+  const [isStarterMix, setIsStarterMix] = useState(true)
+  const [tracks, setTracks] = useState<Track[]>([])
+  const [loadingTracks, setLoadingTracks] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+
+  // Live lobby link (`#l=...`) state if opened without cached tracks or API key yet
+  const [pendingLiveLobby, setPendingLiveLobby] = useState<LiveLobbyConfig | null>(null)
+  const [liveApiKeyInput, setLiveApiKeyInput] = useState(() => loadStoredLastfmApiKey())
+  const [liveBuildProgress, setLiveBuildProgress] = useState<BuildProgressUpdate | null>(null)
+
+  const [genre, setGenre] = useState<GenreKey>('top')
+  const [mode, setMode] = useState<GameMode>('daily')
+  const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey)
+
+  const fingerprint = useMemo(() => getChallengeFingerprint(challenge), [challenge])
+
+  const [dailyProgress, setDailyProgress] = useState<DailyProgressMap>(() => loadDailyProgress(fingerprint))
+  const [endlessProgress, setEndlessProgress] = useState<EndlessProgressEntry>(() =>
+    loadEndlessProgress(fingerprint, 'top', todayKey),
+  )
+  const [selectedEndlessRound, setSelectedEndlessRound] = useState<number>(() =>
+    loadEndlessProgress(fingerprint, 'top', todayKey).currentRound,
+  )
+  const [progressTick, setProgressTick] = useState(0)
+
+  const [selectedCandidate, setSelectedCandidate] = useState<SearchCandidate | null>(null)
+  const [countdown, setCountdown] = useState<string>(() => formatCountdownToMidnight())
+  const [toast, setToast] = useState<string | null>(null)
+  const [copiedShare, setCopiedShare] = useState(false)
+
+  // Modals & Drawer
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [challengeModalOpen, setChallengeModalOpen] = useState(false)
+  const [resultsModalOpen, setResultsModalOpen] = useState(false)
+
+  const showToast = useCallback((message: string) => {
+    setToast(message)
+    window.setTimeout(() => {
+      setToast((prev) => (prev === message ? null : prev))
+    }, 2600)
+  }, [])
+
+  // Countdown tick every second
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setCountdown(formatCountdownToMidnight())
+    }, 1000)
+    return () => window.clearInterval(id)
+  }, [])
+
+  const resolveLiveLobby = useCallback(
+    async (config: LiveLobbyConfig, keyToUse: string) => {
+      setLoadingTracks(true)
+      setLoadError(null)
+      try {
+        saveStoredLastfmApiKey(keyToUse)
+        const period = config.weeks <= 4 ? 'weeks4' : config.weeks >= 26 ? 'weeks26' : 'weeks12'
+        const { tracks: candidates } = await fetchGroupScrobbles({
+          users: config.users,
+          period,
+          cutoffTs: config.cutoffTs,
+          apiKey: keyToUse,
+          maxCandidates: Math.min(240, config.maxTracks + 40),
+          onProgress: setLiveBuildProgress,
+        })
+        const frozenPayload = await buildChallengeFromCandidates({
+          name: config.name,
+          users: config.users,
+          period,
+          cutoffTs: config.cutoffTs,
+          seed: config.seed,
+          candidates,
+          maxResolved: config.maxTracks,
+          onProgress: setLiveBuildProgress,
+        })
+
+        const fp = getChallengeFingerprint(frozenPayload)
+        const joinHash = `#c=${encodeChallenge(frozenPayload)}`
+        const lobby: JoinedLobby = {
+          id: fp,
+          kind: 'frozen',
+          name: frozenPayload.name,
+          users: frozenPayload.users,
+          trackCount: frozenPayload.tracks.length,
+          joinHash,
+          payload: frozenPayload,
+          liveConfig: config,
+          joinedAt: Date.now(),
+          lastPlayedAt: Date.now(),
+        }
+
+        // Replace any placeholder live lobby entry with the hydrated frozen lobby
+        removeJoinedLobby(liveLobbyId(config))
+        const updatedLobbies = upsertJoinedLobby(lobby)
+        saveActiveLobbyId(lobby.id)
+        setJoinedLobbies(updatedLobbies)
+        setActiveLobbyId(lobby.id)
+        setPendingLiveLobby(null)
+        setLiveBuildProgress(null)
+        setChallenge(frozenPayload)
+        setIsStarterMix(false)
+      } catch (err) {
+        setLoadingTracks(false)
+        setLoadError(err instanceof Error ? err.message : 'Failed to load live lobby from Last.fm.')
+      }
+    },
+    [],
+  )
+
+  const activateSavedLobby = useCallback(
+    (lobby: JoinedLobby) => {
+      saveActiveLobbyId(lobby.id)
+      setActiveLobbyId(lobby.id)
+      setSelectedDateKey(todayKey)
+
+      if (lobby.payload) {
+        setPendingLiveLobby(null)
+        setChallenge(lobby.payload)
+        setIsStarterMix(false)
+        return
+      }
+
+      if (lobby.liveConfig) {
+        const key = lobby.liveConfig.apiKey || loadStoredLastfmApiKey()
+        setPendingLiveLobby(lobby.liveConfig)
+        setIsStarterMix(false)
+        if (key) {
+          void resolveLiveLobby(lobby.liveConfig, key)
+        } else {
+          setLoadingTracks(false)
+        }
+      }
+    },
+    [todayKey, resolveLiveLobby],
+  )
+
+  /**
+   * Handles incoming join links (`#c=...` or `#l=...`):
+   * saves the lobby into browser localStorage, activates it, and redirects to the clean base URL
+   * so players never need to keep track of magic links after joining once.
+   */
+  const handleIncomingHashOrRestore = useCallback(() => {
+    const parsed = parseChallengeHash(window.location.hash)
+    const baseUrl = `${window.location.pathname}${window.location.search}`
+
+    if (parsed?.kind === 'frozen') {
+      try {
+        const decoded = decodeChallenge(parsed.token)
+        const fp = getChallengeFingerprint(decoded)
+        const lobby: JoinedLobby = {
+          id: fp,
+          kind: 'frozen',
+          name: decoded.name,
+          users: decoded.users,
+          trackCount: decoded.tracks.length,
+          joinHash: `#c=${parsed.token}`,
+          payload: decoded,
+          joinedAt: Date.now(),
+          lastPlayedAt: Date.now(),
+        }
+        const updated = upsertJoinedLobby(lobby)
+        saveActiveLobbyId(lobby.id)
+        setJoinedLobbies(updated)
+        setActiveLobbyId(lobby.id)
+        setPendingLiveLobby(null)
+        setChallenge(decoded)
+        setIsStarterMix(false)
+        setGenre('top')
+        setSelectedDateKey(todayKey)
+
+        // Strip magic link hash and redirect cleanly to base page
+        window.history.replaceState(null, '', baseUrl)
+        showToast(`Joined lobby: ${decoded.name}`)
+        return
+      } catch {
+        window.history.replaceState(null, '', baseUrl)
+        setLoadError('That lobby join link looks corrupted or incomplete.')
+      }
+    } else if (parsed?.kind === 'live') {
+      try {
+        const liveConfig = decodeLiveLobby(parsed.token)
+        const id = liveLobbyId(liveConfig)
+        const lobby: JoinedLobby = {
+          id,
+          kind: 'live',
+          name: liveConfig.name,
+          users: liveConfig.users,
+          trackCount: 0,
+          joinHash: `#l=${encodeLiveLobby(liveConfig)}`,
+          liveConfig,
+          joinedAt: Date.now(),
+          lastPlayedAt: Date.now(),
+        }
+        const updated = upsertJoinedLobby(lobby)
+        saveActiveLobbyId(lobby.id)
+        setJoinedLobbies(updated)
+        setActiveLobbyId(lobby.id)
+        setPendingLiveLobby(liveConfig)
+        setIsStarterMix(false)
+
+        // Strip magic link hash and redirect cleanly to base page
+        window.history.replaceState(null, '', baseUrl)
+        showToast(`Joined lobby: ${liveConfig.name}`)
+
+        const key = liveConfig.apiKey || loadStoredLastfmApiKey()
+        if (key) {
+          void resolveLiveLobby(liveConfig, key)
+        } else {
+          setLoadingTracks(false)
+        }
+        return
+      } catch {
+        window.history.replaceState(null, '', baseUrl)
+        setLoadError('Invalid live lobby join link.')
+      }
+    }
+
+    // No join link in URL: restore the user's last active joined lobby from localStorage
+    const storedLobbies = loadJoinedLobbies()
+    const storedActiveId = loadActiveLobbyId()
+    setJoinedLobbies(storedLobbies)
+
+    if (storedLobbies.length > 0) {
+      const target = storedLobbies.find((l) => l.id === storedActiveId) ?? storedLobbies[0]
+      if (target) {
+        activateSavedLobby(target)
+        return
+      }
+    }
+
+    setActiveLobbyId(null)
+    setPendingLiveLobby(null)
+    setChallenge(STARTER_CHALLENGE)
+    setIsStarterMix(true)
+  }, [todayKey, resolveLiveLobby, activateSavedLobby, showToast])
+
+  useEffect(() => {
+    handleIncomingHashOrRestore()
+    window.addEventListener('hashchange', handleIncomingHashOrRestore)
+    return () => window.removeEventListener('hashchange', handleIncomingHashOrRestore)
+  }, [handleIncomingHashOrRestore])
+
+  // Hydrate iTunes metadata & audio preview URLs whenever `challenge` changes
+  useEffect(() => {
+    if (pendingLiveLobby) return
+    let cancelled = false
+    setLoadingTracks(true)
+    setLoadError(null)
+
+    hydrateCompactTracks(challenge.tracks, challenge.users)
+      .then((hydrated) => {
+        if (cancelled) return
+        if (hydrated.length === 0) {
+          setLoadError('Could not load audio previews from iTunes. Check your internet connection and retry.')
+        }
+        setTracks(hydrated)
+        setLoadingTracks(false)
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setLoadError(err instanceof Error ? err.message : 'Failed to fetch track previews.')
+        setLoadingTracks(false)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [challenge, pendingLiveLobby])
+
+  // Reload persistent daily + endless progress whenever challenge or genre changes
+  useEffect(() => {
+    setDailyProgress(loadDailyProgress(fingerprint))
+    const loadedEndless = loadEndlessProgress(fingerprint, genre, todayKey)
+    setEndlessProgress(loadedEndless)
+    setSelectedEndlessRound(loadedEndless.currentRound)
+  }, [fingerprint, genre, todayKey])
+
+  const genreCounts = useMemo(() => {
+    const counts: Record<GenreKey, number> = { top: 0, pop: 0, rock: 0, hiphop: 0, edm: 0 }
+    for (const t of tracks) {
+      counts.top += 1
+      if (matchesGenre(t.genreMask, 'pop')) counts.pop += 1
+      if (matchesGenre(t.genreMask, 'rock')) counts.rock += 1
+      if (matchesGenre(t.genreMask, 'hiphop')) counts.hiphop += 1
+      if (matchesGenre(t.genreMask, 'edm')) counts.edm += 1
+    }
+    return counts
+  }, [tracks])
+
+  const activeDateKey = mode === 'daily' ? selectedDateKey : todayKey
+  const activeRoundIndex = mode === 'daily' ? 0 : selectedEndlessRound
+
+  const targetTrack = useMemo(
+    () => pickTrackForDateAndRound(tracks, challenge.seed, genre, activeDateKey, activeRoundIndex),
+    [tracks, challenge.seed, genre, activeDateKey, activeRoundIndex],
+  )
+
+  const currentRoundState: RoundState = useMemo(() => {
+    if (mode === 'daily') {
+      const saved = dailyProgress[`${genre}:${selectedDateKey}`]
+      if (saved && (!targetTrack || saved.targetTrackId === targetTrack.id)) {
+        return saved
+      }
+    } else {
+      const saved = endlessProgress.rounds[selectedEndlessRound]
+      if (saved && (!targetTrack || saved.targetTrackId === targetTrack.id)) {
+        return saved
+      }
+    }
+    return {
+      guesses: [],
+      outcome: 'playing',
+      targetTrackId: targetTrack?.id ?? 0,
+    }
+  }, [mode, dailyProgress, endlessProgress, genre, selectedDateKey, selectedEndlessRound, targetTrack])
+
+  const audio = useAudioSnippet(targetTrack?.previewUrl)
+
+  useEffect(() => {
+    setSelectedCandidate(null)
+    setResultsModalOpen(false)
+    audio.stop()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, genre, selectedDateKey, selectedEndlessRound, fingerprint])
+
+  const unlockedSeconds = useMemo(() => {
+    if (currentRoundState.outcome !== 'playing') {
+      return TOTAL_CLIP_SECONDS
+    }
+    const stageIdx = Math.min(currentRoundState.guesses.length, STAGE_DURATIONS.length - 1)
+    return STAGE_DURATIONS[stageIdx]
+  }, [currentRoundState])
+
+  const persistRound = useCallback(
+    (nextRound: RoundState) => {
+      if (mode === 'daily') {
+        const updated = saveDailyRound(fingerprint, genre, selectedDateKey, nextRound)
+        setDailyProgress(updated)
+        setProgressTick((t) => t + 1)
+      } else {
+        const prevEntry = loadEndlessProgress(fingerprint, genre, todayKey)
+        const wasAlreadyFinished =
+          prevEntry.rounds[selectedEndlessRound]?.outcome !== 'playing' &&
+          prevEntry.rounds[selectedEndlessRound] !== undefined
+
+        let nextStreak = prevEntry.streak
+        let nextBest = prevEntry.bestStreak
+        if (!wasAlreadyFinished && nextRound.outcome === 'won') {
+          nextStreak += 1
+          nextBest = Math.max(nextBest, nextStreak)
+        } else if (!wasAlreadyFinished && nextRound.outcome === 'lost') {
+          nextStreak = 0
+        }
+
+        const nextEntry: EndlessProgressEntry = {
+          currentRound: Math.max(prevEntry.currentRound, selectedEndlessRound),
+          rounds: {
+            ...prevEntry.rounds,
+            [selectedEndlessRound]: nextRound,
+          },
+          streak: nextStreak,
+          bestStreak: nextBest,
+        }
+        saveEndlessProgress(fingerprint, genre, todayKey, nextEntry)
+        setEndlessProgress(nextEntry)
+      }
+    },
+    [mode, fingerprint, genre, selectedDateKey, selectedEndlessRound, todayKey],
+  )
+
+  const handleSubmitGuess = () => {
+    if (!targetTrack || !selectedCandidate || currentRoundState.outcome !== 'playing') return
+
+    const status = evaluateGuess(selectedCandidate, targetTrack)
+    const entry: GuessEntry = {
+      status,
+      label: `${selectedCandidate.title} - ${selectedCandidate.artist}`,
+      trackId: selectedCandidate.id,
+      title: selectedCandidate.title,
+      artist: selectedCandidate.artist,
+    }
+    const nextGuesses = [...currentRoundState.guesses, entry]
+    const outcome =
+      status === 'green' ? 'won' : nextGuesses.length >= MAX_ATTEMPTS ? 'lost' : 'playing'
+
+    const nextRound: RoundState = {
+      guesses: nextGuesses,
+      outcome,
+      targetTrackId: targetTrack.id,
+      completedAt: outcome !== 'playing' ? Date.now() : undefined,
+    }
+
+    setSelectedCandidate(null)
+    audio.stop()
+    persistRound(nextRound)
+
+    if (outcome === 'won') {
+      showToast('Nice ear!')
+    } else if (outcome === 'lost') {
+      showToast(`It was ${targetTrack.title} - ${targetTrack.artist}`)
+    } else if (status === 'yellow') {
+      showToast('Artist overlap! Keep going.')
+    }
+  }
+
+  const handleSkip = () => {
+    if (!targetTrack || currentRoundState.outcome !== 'playing') return
+
+    const entry: GuessEntry = {
+      status: 'skipped',
+      label: 'Skipped',
+    }
+    const nextGuesses = [...currentRoundState.guesses, entry]
+    const outcome = nextGuesses.length >= MAX_ATTEMPTS ? 'lost' : 'playing'
+
+    const nextRound: RoundState = {
+      guesses: nextGuesses,
+      outcome,
+      targetTrackId: targetTrack.id,
+      completedAt: outcome !== 'playing' ? Date.now() : undefined,
+    }
+
+    setSelectedCandidate(null)
+    audio.stop()
+    persistRound(nextRound)
+
+    if (outcome === 'lost') {
+      showToast(`It was ${targetTrack.title} - ${targetTrack.artist}`)
+    }
+  }
+
+  const handleAdvanceEndless = () => {
+    const nextRoundNum = Math.max(endlessProgress.currentRound, selectedEndlessRound) + 1
+    const updated: EndlessProgressEntry = {
+      ...endlessProgress,
+      currentRound: nextRoundNum,
+    }
+    saveEndlessProgress(fingerprint, genre, todayKey, updated)
+    setEndlessProgress(updated)
+    setSelectedEndlessRound(nextRoundNum)
+    setResultsModalOpen(false)
+  }
+
+  const currentMagicUrl = useMemo(() => {
+    if (pendingLiveLobby) return buildLiveLobbyUrl(pendingLiveLobby)
+    return buildMagicUrl(challenge)
+  }, [challenge, pendingLiveLobby])
+
+  const handleCopyMagicLink = async () => {
+    try {
+      await navigator.clipboard.writeText(currentMagicUrl)
+      setCopiedShare(true)
+      showToast('Lobby join link copied! Send it to your friends.')
+      window.setTimeout(() => setCopiedShare(false), 2000)
+    } catch {
+      showToast('Could not access clipboard.')
+    }
+  }
+
+  const handleShareResult = async () => {
+    if (currentRoundState.outcome === 'playing') return
+    const text = buildShareText({
+      challengeName: challenge.name,
+      mode,
+      genre,
+      dateKey: activeDateKey,
+      endlessRound: selectedEndlessRound,
+      guesses: currentRoundState.guesses,
+      outcome: currentRoundState.outcome,
+      shareUrl: currentMagicUrl,
+    })
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedShare(true)
+      showToast('Result copied to clipboard!')
+      window.setTimeout(() => setCopiedShare(false), 2000)
+    } catch {
+      showToast('Could not copy to clipboard.')
+    }
+  }
+
+  const handleActivateChallenge = (payload: ChallengePayload, _magicUrl: string) => {
+    const fp = getChallengeFingerprint(payload)
+    const joinHash = `#c=${encodeChallenge(payload)}`
+    const lobby: JoinedLobby = {
+      id: fp,
+      kind: 'frozen',
+      name: payload.name,
+      users: payload.users,
+      trackCount: payload.tracks.length,
+      joinHash,
+      payload,
+      joinedAt: Date.now(),
+      lastPlayedAt: Date.now(),
+    }
+    const updated = upsertJoinedLobby(lobby)
+    saveActiveLobbyId(lobby.id)
+    setJoinedLobbies(updated)
+    setActiveLobbyId(lobby.id)
+    setPendingLiveLobby(null)
+    setChallenge(payload)
+    setIsStarterMix(false)
+    setGenre('top')
+    setSelectedDateKey(todayKey)
+    // Keep the browser on the clean base URL
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`)
+  }
+
+  const handleRemoveLobby = (lobbyId: string) => {
+    const remaining = removeJoinedLobby(lobbyId)
+    setJoinedLobbies(remaining)
+    if (activeLobbyId === lobbyId) {
+      if (remaining.length > 0) {
+        activateSavedLobby(remaining[0])
+      } else {
+        saveActiveLobbyId(null)
+        setActiveLobbyId(null)
+        setPendingLiveLobby(null)
+        setChallenge(STARTER_CHALLENGE)
+        setIsStarterMix(true)
+      }
+    }
+    showToast('Removed lobby')
+  }
+
+  // Spacebar toggles playback when not typing in an input
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space') return
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || tag === 'button') return
+      if (challengeModalOpen || helpOpen || menuOpen) return
+      e.preventDefault()
+      audio.toggle(unlockedSeconds)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [audio, unlockedSeconds, challengeModalOpen, helpOpen, menuOpen])
+
+  const nextSkipLabel = useMemo(() => {
+    const idx = currentRoundState.guesses.length
+    if (idx >= STAGE_DURATIONS.length - 1) return 'Give Up'
+    const delta = Number((STAGE_DURATIONS[idx + 1] - STAGE_DURATIONS[idx]).toFixed(1))
+    return `Skip (+${delta}s)`
+  }, [currentRoundState.guesses.length])
+
+  return (
+    <div className="app-shell">
+      <Header
+        challengeName={challenge.name}
+        users={challenge.users}
+        isStarterMix={isStarterMix}
+        onOpenMenu={() => setMenuOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
+        onToggleArchiveFocus={() => {
+          setMode('daily')
+          setSelectedDateKey(todayKey)
+        }}
+        onOpenChallengeModal={() => setChallengeModalOpen(true)}
+        onBrandClick={() => {
+          setMode('daily')
+          setSelectedDateKey(todayKey)
+        }}
+      />
+
+      <LobbyBar
+        lobbies={joinedLobbies}
+        activeLobbyId={activeLobbyId}
+        activeGenre={genre}
+        todayKey={todayKey}
+        progressTick={progressTick}
+        onSelectLobby={activateSavedLobby}
+        onOpenNewLobby={() => setChallengeModalOpen(true)}
+      />
+
+      <GenreTabs
+        activeGenre={genre}
+        genreCounts={genreCounts}
+        onSelectGenre={(nextGenre) => setGenre(nextGenre)}
+      />
+
+      <main className="game-column">
+        {pendingLiveLobby ? (
+          <div className="status-card">
+            <div className="status-card-title">Join Live Last.fm Lobby: {pendingLiveLobby.name}</div>
+            <div className="status-card-sub">
+              Accounts: <strong>{pendingLiveLobby.users.join(', ')}</strong> · Historical weeks locked through{' '}
+              <strong>{new Date(pendingLiveLobby.cutoffTs * 1000).toISOString().slice(0, 10)}</strong>.
+              <br />
+              Enter a Last.fm API key once to hydrate this lobby into your browser:
+            </div>
+            <input
+              type="password"
+              className="text-input"
+              placeholder="Paste Last.fm API key..."
+              value={liveApiKeyInput}
+              onChange={(e) => setLiveApiKeyInput(e.target.value)}
+            />
+            {liveBuildProgress && <div className="status-card-sub">{liveBuildProgress.message}</div>}
+            <button
+              type="button"
+              className="action-btn primary"
+              style={{ width: '100%' }}
+              disabled={!liveApiKeyInput.trim() || loadingTracks}
+              onClick={() => void resolveLiveLobby(pendingLiveLobby, liveApiKeyInput.trim())}
+            >
+              Load Locked Lobby Tracks
+            </button>
+          </div>
+        ) : loadingTracks ? (
+          <div className="status-card">
+            <Loader2 size={24} className="spin" />
+            <div className="status-card-title">Loading {challenge.name}...</div>
+            <div className="status-card-sub">
+              Fetching playable previews for {challenge.tracks.length} tracks.
+            </div>
+          </div>
+        ) : loadError && tracks.length === 0 ? (
+          <div className="status-card">
+            <div className="status-card-title">Unable to load tracks</div>
+            <div className="status-card-sub">{loadError}</div>
+            <button
+              type="button"
+              className="action-btn primary"
+              onClick={() => window.location.reload()}
+            >
+              Retry
+            </button>
+          </div>
+        ) : !targetTrack ? (
+          <div className="status-card">
+            <div className="status-card-title">
+              No {GENRE_TABS.find((t) => t.key === genre)?.label} tracks in this lobby&apos;s pool
+            </div>
+            <div className="status-card-sub">
+              Switch to <strong>Top Hits</strong> to play all {tracks.length} songs, or add more Last.fm accounts.
+            </div>
+            <button type="button" className="action-btn primary" onClick={() => setGenre('top')}>
+              Switch to Top Hits
+            </button>
+          </div>
+        ) : (
+          <>
+            <GuessBoard guesses={currentRoundState.guesses} outcome={currentRoundState.outcome} />
+
+            <AudioTimeline
+              unlockedSeconds={unlockedSeconds}
+              currentTime={audio.currentTime}
+              onBarClick={() => audio.toggle(unlockedSeconds)}
+            />
+
+            {currentRoundState.outcome === 'playing' ? (
+              <div className="play-controls-area">
+                <button
+                  type="button"
+                  className={`play-circle-btn${audio.isPlaying ? ' playing' : ''}`}
+                  aria-label={audio.isPlaying ? 'Pause snippet' : 'Play snippet'}
+                  title="Play / Pause (Space)"
+                  onClick={() => audio.toggle(unlockedSeconds)}
+                >
+                  {audio.isLoading ? (
+                    <Loader2 size={20} className="spin" />
+                  ) : audio.isPlaying ? (
+                    <Pause size={20} />
+                  ) : (
+                    <Play size={20} style={{ marginLeft: 2 }} />
+                  )}
+                </button>
+
+                {audio.error && <div className="audio-error-msg">{audio.error}</div>}
+
+                <GuessInput
+                  catalog={tracks}
+                  selected={selectedCandidate}
+                  disabled={false}
+                  nextSkipLabel={nextSkipLabel}
+                  onSelect={setSelectedCandidate}
+                  onSubmit={handleSubmitGuess}
+                  onSkip={handleSkip}
+                />
+              </div>
+            ) : (
+              <>
+                <div className="action-buttons-row">
+                  <button type="button" className="action-btn primary" onClick={() => void handleShareResult()}>
+                    {copiedShare ? 'Copied!' : 'Share'}
+                  </button>
+                  <button
+                    type="button"
+                    className="action-btn secondary"
+                    onClick={() => setResultsModalOpen(true)}
+                  >
+                    Results
+                  </button>
+                </div>
+
+                {mode === 'endless' && (
+                  <div className="endless-next-wrap">
+                    <button
+                      type="button"
+                      className="endless-next-btn"
+                      onClick={handleAdvanceEndless}
+                    >
+                      Next Synced Endless Track (#{Math.max(endlessProgress.currentRound, selectedEndlessRound) + 1}){' '}
+                      <ArrowRight size={15} />
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+
+            <PreviousDaysBar
+              mode={mode}
+              genre={genre}
+              recentDateKeys={recentDateKeys}
+              selectedDateKey={selectedDateKey}
+              countdown={countdown}
+              dailyProgress={dailyProgress}
+              endlessProgress={endlessProgress}
+              selectedEndlessRound={selectedEndlessRound}
+              onSelectDate={(dk) => setSelectedDateKey(dk)}
+              onSelectEndlessRound={(r) => {
+                setSelectedEndlessRound(r)
+                if (r > endlessProgress.currentRound) {
+                  const updated = { ...endlessProgress, currentRound: r }
+                  saveEndlessProgress(fingerprint, genre, todayKey, updated)
+                  setEndlessProgress(updated)
+                }
+              }}
+            />
+
+            <BottomModeStrip
+              mode={mode}
+              challengeName={challenge.name}
+              users={challenge.users}
+              trackCount={tracks.length}
+              isStarterMix={isStarterMix}
+              onToggleMode={() => setMode((m) => (m === 'daily' ? 'endless' : 'daily'))}
+              onOpenChallengeModal={() => setChallengeModalOpen(true)}
+              onCopyMagicLink={() => void handleCopyMagicLink()}
+            />
+          </>
+        )}
+      </main>
+
+      {challengeModalOpen && (
+        <ChallengeModal
+          currentChallenge={challenge}
+          onClose={() => setChallengeModalOpen(false)}
+          onActivateChallenge={handleActivateChallenge}
+        />
+      )}
+
+      {resultsModalOpen && targetTrack && currentRoundState.outcome !== 'playing' && (
+        <ResultsModal
+          track={targetTrack}
+          roundState={currentRoundState}
+          mode={mode}
+          genre={genre}
+          dateKey={activeDateKey}
+          endlessRound={selectedEndlessRound}
+          challengeName={challenge.name}
+          isPlayingFull={audio.isPlaying}
+          copied={copiedShare}
+          onToggleFullPreview={() => audio.toggle(30)}
+          onShare={() => void handleShareResult()}
+          onNextEndless={mode === 'endless' ? handleAdvanceEndless : undefined}
+          onClose={() => setResultsModalOpen(false)}
+        />
+      )}
+
+      {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+
+      {menuOpen && (
+        <MenuDrawer
+          currentChallenge={challenge}
+          activeLobbyId={activeLobbyId}
+          joinedLobbies={joinedLobbies}
+          copiedLink={copiedShare}
+          onClose={() => setMenuOpen(false)}
+          onOpenChallengeModal={() => setChallengeModalOpen(true)}
+          onCopyMagicLink={() => void handleCopyMagicLink()}
+          onSelectLobby={activateSavedLobby}
+          onRemoveLobby={handleRemoveLobby}
+          onLoadStarterMix={() => {
+            saveActiveLobbyId(null)
+            setActiveLobbyId(null)
+            setPendingLiveLobby(null)
+            setChallenge(STARTER_CHALLENGE)
+            setIsStarterMix(true)
+          }}
+        />
+      )}
+
+      {toast && (
+        <div className="toast-banner" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App
