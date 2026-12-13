@@ -371,14 +371,29 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.hiphop) !== 0).length).toBeGreaterThanOrEqual(80)
     expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.edm) !== 0).length).toBeGreaterThanOrEqual(80)
 
-    const smallPool = GLOBAL_PREHYDRATED_TRACKS.slice(0, 3)
-    for (const seed of [1, 7, 42, 999, 20261212]) {
-      let prevId: number | null = null
-      for (let round = 0; round < smallPool.length * 8; round++) {
-        const picked = pickTrackForDateAndRound(smallPool, seed, 'top', '2026-12-12', round)
-        expect(picked).not.toBeNull()
-        expect(picked!.id).not.toBe(prevId)
-        prevId = picked!.id
+    // Verify minimum cooldown gap >= floor(N / 2) + 1 across cycle boundaries AND exact bijection per cycle
+    for (const poolSize of [2, 3, 5, 10, 24, 25, 40]) {
+      const pool = GLOBAL_PREHYDRATED_TRACKS.slice(0, poolSize)
+      const minRequiredGap = Math.floor(poolSize / 2) + 1
+      for (const seed of [1, 42, 20261212]) {
+        const lastSeenAt = new Map<number, number>()
+        for (let cycle = 0; cycle < 6; cycle++) {
+          const seenInCycle = new Set<number>()
+          for (let offset = 0; offset < poolSize; offset++) {
+            const round = cycle * poolSize + offset
+            const picked = pickTrackForDateAndRound(pool, seed, 'top', '2026-12-12', round)
+            expect(picked).not.toBeNull()
+            expect(seenInCycle.has(picked!.id)).toBe(false)
+            seenInCycle.add(picked!.id)
+
+            const prevRound = lastSeenAt.get(picked!.id)
+            if (prevRound !== undefined) {
+              expect(round - prevRound).toBeGreaterThanOrEqual(minRequiredGap)
+            }
+            lastSeenAt.set(picked!.id, round)
+          }
+          expect(seenInCycle.size).toBe(poolSize)
+        }
       }
     }
   })

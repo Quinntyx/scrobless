@@ -121,39 +121,19 @@ export function formatCountdownToMidnight(now: Date = new Date()): string {
 }
 
 /**
- * Returns the O(1) cycle rotation shift for `cycle` so that the first track of `cycle`
- * does not repeat the last track of `cycle - 1` (preventing back-to-back repeats across
- * cycle boundaries). Cycle 0 always uses shift 0.
- */
-function getCycleBoundaryShift(
-  challengeSeed: number,
-  genre: GenreKey,
-  dateKey: string,
-  cycle: number,
-  length: number,
-  depth = 0,
-): number {
-  if (cycle <= 0 || length < 2 || depth >= 8) return 0
-
-  const prevSeed = getCycleSeed(challengeSeed, genre, dateKey, cycle - 1)
-  const prevShift = getCycleBoundaryShift(challengeSeed, genre, dateKey, cycle - 1, length, depth + 1)
-  const prevLast = feistelPermute((length - 1 + prevShift) % length, length, prevSeed)
-
-  const curSeed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
-  if (feistelPermute(0, length, curSeed) !== prevLast) return 0
-  return 1
-}
-
-/**
  * Picks a deterministic track in O(1) time for a given `(challengeSeed, genre, dateKey, roundIndex)`.
  *
  * - `roundIndex = 0` is the Daily Challenge song for `dateKey`.
  * - `roundIndex = 1, 2, 3, ...` are the synced Endless Mode rounds for `dateKey`.
  *
- * Uses a keyed Feistel permutation per cycle so jumping straight to game #500 computes
- * directly from `(dateKey, roundIndex)` without stepping through rounds 0..499 or shuffling
- * the full array, while preventing duplicate tracks within each full cycle and avoiding
- * back-to-back repeats across cycle boundaries.
+ * Uses a split-half keyed Feistel permutation per cycle:
+ * - Cycle 0 plays a uniform Feistel permutation of `[0 .. N - 1]` (the day's base order).
+ * - Cycle `c >= 1` independently permutes the first half `[0 .. M - 1]` and second half
+ *   `[M .. N - 1]` (`M = floor(N / 2)`) of that base order.
+ *
+ * This stays strictly O(1) for any round index (e.g. #500 or #100,000), guarantees every track
+ * plays exactly once per full cycle, and mathematically guarantees a minimum cooldown gap of
+ * at least `floor(N / 2) + 1` rounds before any song can repeat across cycle boundaries.
  */
 export function pickTrackForDateAndRound(
   tracks: readonly Track[],
@@ -168,15 +148,28 @@ export function pickTrackForDateAndRound(
     .slice()
     .sort((a, b) => a.id - b.id)
 
-  if (filtered.length === 0) return null
+  const n = filtered.length
+  if (n === 0) return null
+  if (n === 1) return filtered[0] ?? null
 
   const safeRound = Math.max(0, Math.floor(roundIndex))
-  const cycle = Math.floor(safeRound / filtered.length)
-  const offset = safeRound % filtered.length
+  const cycle = Math.floor(safeRound / n)
+  const offset = safeRound % n
 
-  const seed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
-  const shift = getCycleBoundaryShift(challengeSeed, genre, dateKey, cycle, filtered.length)
-  const permutedIndex = feistelPermute((offset + shift) % filtered.length, filtered.length, seed)
+  const baseSeed = getCycleSeed(challengeSeed, genre, dateKey, 0)
+  if (cycle === 0) {
+    const permutedIndex = feistelPermute(offset, n, baseSeed)
+    return filtered[permutedIndex] ?? null
+  }
+
+  const half = Math.floor(n / 2)
+  const cycleSeed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
+  const basePos =
+    offset < half
+      ? feistelPermute(offset, half, (cycleSeed ^ 0xa5a5a5a5) >>> 0)
+      : half + feistelPermute(offset - half, n - half, (cycleSeed ^ 0x5a5a5a5a) >>> 0)
+
+  const permutedIndex = feistelPermute(basePos, n, baseSeed)
   return filtered[permutedIndex] ?? null
 }
 

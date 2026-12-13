@@ -638,13 +638,13 @@ export async function buildArtistsGroup(options: {
   const maxTotalTracks = 500
   const perArtist =
     artists.length <= 1
-      ? 25
+      ? 60
       : artists.length <= 5
-        ? 14
+        ? 25
         : artists.length <= 20
-          ? 8
+          ? 10
           : artists.length <= 60
-            ? 5
+            ? 6
             : 4
 
   const CONCURRENCY = 6
@@ -751,6 +751,7 @@ export async function buildArtistsGroup(options: {
       })
     })
 
+    const seenHydratedKeys = new Set<string>()
     for (const h of hydrated) {
       if (resolvedRows.size >= maxTotalTracks) break
       const meta = directCandidates.get(h.id)
@@ -759,9 +760,12 @@ export async function buildArtistsGroup(options: {
         // Reject bad stats.fm Apple Music crosswalks (e.g. a remix resolving to the non-remix original)
         continue
       }
+      const dedupeKey = `${normalizeArtistToken(h.artist)}|${normalizeTrackTitle(h.title)}`
+      if (seenHydratedKeys.has(dedupeKey)) continue
       const artistKey = normalizeArtistToken(meta.expectedArtist)
       const prevCount = acceptedPerArtist.get(artistKey) ?? 0
       if (prevCount >= perArtist) continue
+      seenHydratedKeys.add(dedupeKey)
       acceptedPerArtist.set(artistKey, prevCount + 1)
 
       resolvedRows.set(h.id, {
