@@ -1,11 +1,11 @@
 import { Calendar, Infinity as InfinityIcon } from 'lucide-react'
 import type { DailyProgressMap, EndlessProgressEntry, GameMode, GenreKey } from '../types'
-import { parseDateKey } from '../lib/prng'
+import { offsetDateKey, parseDateKey } from '../lib/prng'
 
 interface PreviousDaysBarProps {
   mode: GameMode
   genre: GenreKey
-  recentDateKeys: string[]
+  todayKey: string
   selectedDateKey: string
   countdown: string
   dailyProgress: DailyProgressMap
@@ -15,10 +15,12 @@ interface PreviousDaysBarProps {
   onSelectEndlessRound: (round: number) => void
 }
 
+const CENTERED_OFFSETS = [-3, -2, -1, 0, 1, 2, 3] as const
+
 export function PreviousDaysBar({
   mode,
   genre,
-  recentDateKeys,
+  todayKey,
   selectedDateKey,
   countdown,
   dailyProgress,
@@ -28,10 +30,7 @@ export function PreviousDaysBar({
   onSelectEndlessRound,
 }: PreviousDaysBarProps) {
   if (mode === 'endless') {
-    // Show up to 8 synced round buttons centered around the player's current endless round
-    const maxVisible = Math.max(8, endlessProgress.currentRound)
-    const startRound = Math.max(1, maxVisible - 7)
-    const roundNumbers = Array.from({ length: 8 }, (_, i) => startRound + i)
+    const slots = CENTERED_OFFSETS.map((offset) => selectedEndlessRound + offset)
 
     return (
       <section className="days-section" aria-label="Endless rounds">
@@ -43,34 +42,50 @@ export function PreviousDaysBar({
           </span>
         </div>
 
-        <div className="days-circles-row">
+        <div className="days-strip-layout">
           <div className="month-badge-btn" title="Unlimited mode">
             <InfinityIcon size={15} />
           </div>
 
-          {roundNumbers.map((roundNum) => {
-            const state = endlessProgress.rounds[roundNum]
-            const statusClass =
-              state?.outcome === 'won' ? ' won' : state?.outcome === 'lost' ? ' lost' : ''
-            const selectedClass = roundNum === selectedEndlessRound ? ' selected' : ''
-            return (
-              <button
-                key={roundNum}
-                type="button"
-                className={`day-circle-btn${statusClass}${selectedClass}`}
-                title={`Endless Round #${roundNum}`}
-                onClick={() => onSelectEndlessRound(roundNum)}
-              >
-                {roundNum}
-              </button>
-            )
-          })}
+          <div className="days-circles-fade">
+            {slots.map((roundNum, idx) => {
+              if (roundNum < 1) {
+                return <div key={`empty-${idx}`} className="day-circle-spacer" aria-hidden="true" />
+              }
+
+              const state = endlessProgress.rounds[roundNum]
+              const statusClass =
+                state?.outcome === 'won'
+                  ? ' won'
+                  : state?.outcome === 'lost'
+                    ? ' lost'
+                    : roundNum > endlessProgress.currentRound
+                      ? ' upcoming'
+                      : ''
+              const selectedClass = roundNum === selectedEndlessRound ? ' selected' : ''
+
+              return (
+                <button
+                  key={roundNum}
+                  type="button"
+                  className={`day-circle-btn${statusClass}${selectedClass}`}
+                  title={`Endless Round #${roundNum}`}
+                  onClick={() => onSelectEndlessRound(roundNum)}
+                >
+                  {roundNum}
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="days-right-balance" aria-hidden="true" />
         </div>
       </section>
     )
   }
 
   const { monthShort } = parseDateKey(selectedDateKey)
+  const dateSlots = CENTERED_OFFSETS.map((offset) => offsetDateKey(selectedDateKey, offset))
 
   return (
     <section className="days-section" aria-label="Play previous days">
@@ -81,31 +96,49 @@ export function PreviousDaysBar({
         </span>
       </div>
 
-      <div className="days-circles-row">
-        <div className="month-badge-btn" title="Current month">
+      <div className="days-strip-layout">
+        <button
+          type="button"
+          className="month-badge-btn"
+          title="Jump to today"
+          onClick={() => onSelectDate(todayKey)}
+        >
           <Calendar size={12} />
           <span>{monthShort}</span>
+        </button>
+
+        <div className="days-circles-fade">
+          {dateSlots.map((dateKey) => {
+            const { day } = parseDateKey(dateKey)
+            const isFuture = dateKey > todayKey
+            const round = dailyProgress[`${genre}:${dateKey}`]
+            const statusClass = isFuture
+              ? ' future'
+              : round?.outcome === 'won'
+                ? ' won'
+                : round?.outcome === 'lost'
+                  ? ' lost'
+                  : ''
+            const selectedClass = dateKey === selectedDateKey ? ' selected' : ''
+
+            return (
+              <button
+                key={dateKey}
+                type="button"
+                disabled={isFuture}
+                className={`day-circle-btn${statusClass}${selectedClass}`}
+                title={isFuture ? `${dateKey} (coming soon)` : `Daily challenge for ${dateKey}`}
+                onClick={() => {
+                  if (!isFuture) onSelectDate(dateKey)
+                }}
+              >
+                {day}
+              </button>
+            )
+          })}
         </div>
 
-        {recentDateKeys.map((dateKey) => {
-          const { day } = parseDateKey(dateKey)
-          const round = dailyProgress[`${genre}:${dateKey}`]
-          const statusClass =
-            round?.outcome === 'won' ? ' won' : round?.outcome === 'lost' ? ' lost' : ''
-          const selectedClass = dateKey === selectedDateKey ? ' selected' : ''
-
-          return (
-            <button
-              key={dateKey}
-              type="button"
-              className={`day-circle-btn${statusClass}${selectedClass}`}
-              title={`Daily challenge for ${dateKey}`}
-              onClick={() => onSelectDate(dateKey)}
-            >
-              {day}
-            </button>
-          )
-        })}
+        <div className="days-right-balance" aria-hidden="true" />
       </div>
     </section>
   )

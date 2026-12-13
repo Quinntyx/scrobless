@@ -33,7 +33,6 @@ import {
   fnv1a32,
   formatCountdownToMidnight,
   getLocalDateKey,
-  getRecentDateKeys,
   pickTrackForDateAndRound,
 } from './lib/prng'
 import {
@@ -105,7 +104,6 @@ function liveLobbyId(config: LiveLobbyConfig): string {
 
 export function App() {
   const todayKey = useMemo(() => getLocalDateKey(), [])
-  const recentDateKeys = useMemo(() => getRecentDateKeys(8), [])
 
   const [joinedLobbies, setJoinedLobbies] = useState<JoinedLobby[]>(() => loadJoinedLobbies())
   const [activeLobbyId, setActiveLobbyId] = useState<string | null>(() => loadActiveLobbyId())
@@ -959,7 +957,7 @@ export function App() {
             <PreviousDaysBar
               mode={mode}
               genre={effectiveGenre}
-              recentDateKeys={recentDateKeys}
+              todayKey={todayKey}
               selectedDateKey={selectedDateKey}
               countdown={countdown}
               dailyProgress={dailyProgress}

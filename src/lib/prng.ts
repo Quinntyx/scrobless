@@ -72,6 +72,15 @@ export function getLocalDateKey(date: Date = new Date()): string {
 }
 
 /**
+ * Shifts a YYYY-MM-DD local date key by `deltaDays` (positive or negative).
+ */
+export function offsetDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number)
+  const dt = new Date(y, m - 1, d + deltaDays)
+  return getLocalDateKey(dt)
+}
+
+/**
  * Returns the last `count` local dates ending on `today`, oldest first.
  */
 export function getRecentDateKeys(count: number, today: Date = new Date()): string[] {

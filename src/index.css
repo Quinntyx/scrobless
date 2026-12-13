@@ -816,7 +816,7 @@ button {
 /* Previous Days & Countdown Section */
 .days-section {
   width: 100%;
-  max-width: 388px;
+  max-width: 428px;
   margin-top: 28px;
 }
 
@@ -838,11 +838,46 @@ button {
   margin-left: 4px;
 }
 
-.days-circles-row {
+.days-strip-layout {
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.days-circles-fade {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(7, 34px);
   justify-content: space-between;
-  gap: 6px;
+  align-items: center;
+  padding: 3px 2px;
+  mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    #000 20%,
+    #000 80%,
+    rgba(0, 0, 0, 0.22) 100%
+  );
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.22) 0%,
+    #000 20%,
+    #000 80%,
+    rgba(0, 0, 0, 0.22) 100%
+  );
+}
+
+.day-circle-spacer {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+.days-right-balance {
+  width: 38px;
+  flex-shrink: 0;
 }
 
 .month-badge-btn {
@@ -861,6 +896,12 @@ button {
   font-weight: 700;
   letter-spacing: 0.03em;
   flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.month-badge-btn:hover {
+  background: #353a3e;
+  border-color: #495056;
 }
 
 .day-circle-btn {
@@ -879,9 +920,20 @@ button {
   flex-shrink: 0;
 }
 
-.day-circle-btn:hover {
+.day-circle-btn:hover:not(:disabled) {
   transform: scale(1.07);
   background: #3d4245;
+}
+
+.day-circle-btn.upcoming {
+  background: #24282b;
+  color: #8b9197;
+}
+
+.day-circle-btn.future {
+  background: #1e2123;
+  color: #4b5157;
+  cursor: not-allowed;
 }
 
 .day-circle-btn.won {
@@ -2041,10 +2093,11 @@ button {
     font-size: 0.74rem;
   }
 
-  .days-circles-row {
-    gap: 4px;
+  .days-circles-fade {
+    grid-template-columns: repeat(7, 31px);
   }
 
+  .day-circle-spacer,
   .day-circle-btn {
     width: 31px;
     height: 31px;
