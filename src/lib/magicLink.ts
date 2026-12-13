@@ -26,7 +26,8 @@ const CODE_TO_PERIOD: Record<number, LastfmPeriod> = {
 
 const FROZEN_PREFIX = 'c='
 const LIVE_PREFIX = 'l='
-const BINARY_VERSION = 1
+const BINARY_VERSION_V1 = 1
+const BINARY_VERSION_V2 = 2
 
 function bytesToBase64Url(bytes: Uint8Array): string {
   let binary = ''
@@ -67,26 +68,18 @@ export function formatCutoffDate(cutoffTs: number): string {
 /**
  * Encodes a frozen ChallengePayload into a compact compressed base64url string for `#c=...`.
  *
- * Binary layout (before deflate):
- * - 1 byte: version (1)
- * - 4 bytes: uint32 seed
- * - 4 bytes: uint32 cutoffTs (Unix seconds)
- * - 1 byte: period code
- * - 1 byte: UTF-8 byte length of name (<= 255)
- * - N bytes: name UTF-8
- * - 1 byte: user count (0..16)
- * - For each user: 1 byte len + UTF-8 bytes
- * - 2 bytes: uint16 track count
- * - For each track (9 bytes):
- *   - 6 bytes: big-endian unsigned 48-bit iTunes track ID
- *   - 1 byte: genreMask
- *   - 2 bytes: uint16 listenerMask
+ * Uses v2 when custom dynamic categories are present (keeping full backwards compatibility
+ * with v1 links on decode).
  */
 export function encodeChallenge(payload: ChallengePayload): string {
   const te = new TextEncoder()
   const nameBytes = te.encode(payload.name.trim().slice(0, 80))
   const users = payload.users.slice(0, 16)
   const userByteArrays = users.map((u) => te.encode(u.trim().slice(0, 64)))
+  const hasDynamicCategories = payload.categories !== undefined
+  const categoryByteArrays = hasDynamicCategories
+    ? payload.categories!.slice(0, 4).map((c) => te.encode(c.trim().slice(0, 32)))
+    : []
   const tracks = payload.tracks.slice(0, 600)
 
   const headerSize =
@@ -98,6 +91,7 @@ export function encodeChallenge(payload: ChallengePayload): string {
     nameBytes.length +
     1 +
     userByteArrays.reduce((sum, b) => sum + 1 + b.length, 0) +
+    (hasDynamicCategories ? 1 + categoryByteArrays.reduce((sum, b) => sum + 1 + b.length, 0) : 0) +
     2
   const totalSize = headerSize + tracks.length * 9
 
@@ -105,7 +99,7 @@ export function encodeChallenge(payload: ChallengePayload): string {
   const view = new DataView(raw.buffer)
   let offset = 0
 
-  raw[offset++] = BINARY_VERSION
+  raw[offset++] = hasDynamicCategories ? BINARY_VERSION_V2 : BINARY_VERSION_V1
   view.setUint32(offset, payload.seed >>> 0, false)
   offset += 4
   view.setUint32(offset, Math.max(0, Math.floor(payload.cutoffTs)) >>> 0, false)
@@ -121,6 +115,15 @@ export function encodeChallenge(payload: ChallengePayload): string {
     raw[offset++] = ub.length
     raw.set(ub, offset)
     offset += ub.length
+  }
+
+  if (hasDynamicCategories) {
+    raw[offset++] = categoryByteArrays.length
+    for (const cb of categoryByteArrays) {
+      raw[offset++] = cb.length
+      raw.set(cb, offset)
+      offset += cb.length
+    }
   }
 
   view.setUint16(offset, tracks.length, false)
@@ -156,7 +159,7 @@ export function decodeChallenge(encoded: string): ChallengePayload {
   let offset = 0
 
   const version = raw[offset++]
-  if (version !== BINARY_VERSION) {
+  if (version !== BINARY_VERSION_V1 && version !== BINARY_VERSION_V2) {
     throw new Error(`Unsupported challenge version: ${version}`)
   }
 
@@ -181,6 +184,17 @@ export function decodeChallenge(encoded: string): ChallengePayload {
     offset += uLen
   }
 
+  let categories: string[] | undefined
+  if (version === BINARY_VERSION_V2) {
+    const catCount = raw[offset++]
+    categories = []
+    for (let i = 0; i < catCount; i++) {
+      const cLen = raw[offset++]
+      categories.push(td.decode(raw.subarray(offset, offset + cLen)))
+      offset += cLen
+    }
+  }
+
   const trackCount = view.getUint16(offset, false)
   offset += 2
 
@@ -198,12 +212,13 @@ export function decodeChallenge(encoded: string): ChallengePayload {
   }
 
   return {
-    version: 1,
+    version: version === BINARY_VERSION_V2 ? 2 : 1,
     name: name || 'Scrobless Group',
     seed,
     period,
     cutoffTs,
     users,
+    ...(categories !== undefined ? { categories } : {}),
     tracks,
   }
 }

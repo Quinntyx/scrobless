@@ -1,16 +1,16 @@
-import type { GenreKey } from '../types'
-import { GENRE_TABS } from '../lib/genres'
+import type { CategoryTab, GenreKey } from '../types'
 
 interface GenreTabsProps {
+  tabs: readonly CategoryTab[]
   activeGenre: GenreKey
   genreCounts: Record<GenreKey, number>
   onSelectGenre: (genre: GenreKey) => void
 }
 
-export function GenreTabs({ activeGenre, genreCounts, onSelectGenre }: GenreTabsProps) {
+export function GenreTabs({ tabs, activeGenre, genreCounts, onSelectGenre }: GenreTabsProps) {
   return (
-    <nav className="genre-tabs-wrap" aria-label="Music genres">
-      {GENRE_TABS.map((tab) => {
+    <nav className="genre-tabs-wrap" aria-label="Music categories">
+      {tabs.map((tab) => {
         const isActive = tab.key === activeGenre
         const count = genreCounts[tab.key] ?? 0
         return (
@@ -20,7 +20,7 @@ export function GenreTabs({ activeGenre, genreCounts, onSelectGenre }: GenreTabs
             className={`genre-tab${isActive ? ' active' : ''}`}
             aria-pressed={isActive}
             onClick={() => onSelectGenre(tab.key)}
-            title={`${tab.label} (${count} tracks)`}
+            title={`${tab.label} (${count} songs)`}
           >
             {tab.label}
           </button>

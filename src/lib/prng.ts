@@ -1,5 +1,5 @@
-import type { GenreKey, Track } from '../types'
-import { matchesGenre } from './genres'
+import type { CategoryTab, GenreKey, Track } from '../types'
+import { GENRE_TABS, matchesGenre } from './genres'
 
 /**
  * 32-bit FNV-1a hash for deterministic string -> uint32 seeding.
@@ -127,9 +127,10 @@ export function pickTrackForDateAndRound(
   genre: GenreKey,
   dateKey: string,
   roundIndex: number,
+  tabs: readonly CategoryTab[] = GENRE_TABS,
 ): Track | null {
   const filtered = tracks
-    .filter((t) => matchesGenre(t.genreMask, genre))
+    .filter((t) => matchesGenre(t.genreMask, genre, tabs))
     .slice()
     .sort((a, b) => a.id - b.id)
 

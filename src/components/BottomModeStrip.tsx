@@ -23,7 +23,7 @@ export function BottomModeStrip({
   const usersJoined = users.join(', ')
   const sameAsName = challengeName.trim().toLowerCase() === usersJoined.trim().toLowerCase()
   const caption = isStarterMix
-    ? 'STARTER MIX · CLICK NEW GROUP TO ADD YOUR FRIENDS'
+    ? 'GLOBAL · CLICK NEW GROUP TO PLAY YOUR OWN MUSIC'
     : sameAsName || !usersJoined
       ? challengeName
       : `${challengeName} · ${usersJoined}`

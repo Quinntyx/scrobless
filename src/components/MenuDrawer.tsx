@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { BarChart3, Calendar, Check, Copy, HelpCircle, Infinity as InfinityIcon, Plus, Sparkles, Trash2, Users, X } from 'lucide-react'
+import { BarChart3, Calendar, Check, Copy, Globe, HelpCircle, Infinity as InfinityIcon, Plus, Trash2, Users, X } from 'lucide-react'
 import type { GameMode, JoinedLobby } from '../types'
 
 interface MenuDrawerProps {
@@ -111,6 +111,23 @@ export function MenuDrawer({
           </div>
 
           <div className="drawer-group-list">
+            <div className={`drawer-group-card${activeLobbyId === null ? ' active' : ''}`}>
+              <button
+                type="button"
+                className="drawer-group-main"
+                onClick={() => {
+                  onLoadStarterMix()
+                  onClose()
+                }}
+              >
+                <span className="drawer-group-title">
+                  <Globe size={13} />
+                  <span>Global</span>
+                </span>
+                <span className="drawer-group-sub">Default playlist</span>
+              </button>
+            </div>
+
             {joinedLobbies.map((item) => {
               const isActive = item.id === activeLobbyId
               const isCopied = copiedLobbyId === item.id
@@ -154,23 +171,6 @@ export function MenuDrawer({
                 </div>
               )
             })}
-
-            <div className={`drawer-group-card${activeLobbyId === null ? ' active' : ''}`}>
-              <button
-                type="button"
-                className="drawer-group-main"
-                onClick={() => {
-                  onLoadStarterMix()
-                  onClose()
-                }}
-              >
-                <span className="drawer-group-title">
-                  <Sparkles size={13} />
-                  <span>Starter Mix</span>
-                </span>
-                <span className="drawer-group-sub">Default playlist</span>
-              </button>
-            </div>
           </div>
         </div>
 

@@ -11,6 +11,7 @@ interface ItunesRawTrack {
   artworkUrl100?: string
   previewUrl?: string
   primaryGenreName?: string
+  releaseDate?: string
   trackViewUrl?: string
   wrapperType?: string
   kind?: string
@@ -32,6 +33,7 @@ interface CachedItunesTrack {
   artworkUrl: string
   previewUrl: string
   primaryGenre: string
+  releaseYear?: number
   trackViewUrl?: string
 }
 
@@ -85,6 +87,7 @@ async function fetchItunesJson(url: string, retries = 3): Promise<ItunesResponse
 
 function toCachedTrack(r: ItunesRawTrack): CachedItunesTrack | null {
   if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) return null
+  const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
   return {
     id: r.trackId,
     title: r.trackName,
@@ -93,6 +96,7 @@ function toCachedTrack(r: ItunesRawTrack): CachedItunesTrack | null {
     artworkUrl: (r.artworkUrl100 || '').replace('100x100bb', '300x300bb'),
     previewUrl: r.previewUrl,
     primaryGenre: r.primaryGenreName || 'Pop',
+    releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
     trackViewUrl: r.trackViewUrl,
   }
 }
@@ -290,6 +294,7 @@ export async function hydrateCompactTracks(
       artworkUrl: info.artworkUrl,
       previewUrl: info.previewUrl,
       primaryGenre: info.primaryGenre,
+      releaseYear: info.releaseYear,
       genreMask: ct.genreMask,
       listenerMask: ct.listenerMask,
       listeners: decodeListenerNames(ct.listenerMask, users),

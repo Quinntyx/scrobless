@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ArrowRight, Loader2, Pause, Play } from 'lucide-react'
 import type {
+  CategoryTab,
   ChallengePayload,
   DailyProgressMap,
   EndlessProgressEntry,
@@ -15,7 +16,7 @@ import type {
 } from './types'
 import { STARTER_CHALLENGE } from './data/starterChallenge'
 import { evaluateGuess } from './lib/artistMatch'
-import { GENRE_TABS, MAX_ATTEMPTS, STAGE_DURATIONS, TOTAL_CLIP_SECONDS, matchesGenre } from './lib/genres'
+import { MAX_ATTEMPTS, STAGE_DURATIONS, TOTAL_CLIP_SECONDS, getChallengeTabs, matchesGenre } from './lib/genres'
 import { hydrateCompactTracks } from './lib/itunes'
 import { buildChallengeFromCandidates, fetchGroupScrobbles, type BuildProgressUpdate } from './lib/lastfm'
 import {
@@ -67,13 +68,14 @@ function buildShareText(params: {
   challengeName: string
   mode: GameMode
   genre: GenreKey
+  tabs: readonly CategoryTab[]
   dateKey: string
   endlessRound: number
   guesses: GuessEntry[]
   outcome: 'won' | 'lost'
   siteUrl: string
 }): string {
-  const genreLabel = GENRE_TABS.find((t) => t.key === params.genre)?.label ?? 'Top Hits'
+  const genreLabel = params.tabs.find((t) => t.key === params.genre)?.label ?? 'Top Hits'
   const header =
     params.mode === 'daily'
       ? `Scrobless · ${params.challengeName} (${genreLabel}) · ${params.dateKey}`
@@ -401,42 +403,60 @@ export function App() {
     }
   }, [challenge, pendingLiveLobby])
 
+  const categoryTabs = useMemo(() => getChallengeTabs(challenge), [challenge])
+
+  const effectiveGenre: GenreKey = useMemo(
+    () => (categoryTabs.some((t) => t.key === genre) ? genre : 'top'),
+    [categoryTabs, genre],
+  )
+
   // Reload persistent daily + endless progress whenever challenge or genre changes
   useEffect(() => {
     setDailyProgress(loadDailyProgress(fingerprint))
-    const loadedEndless = loadEndlessProgress(fingerprint, genre, todayKey)
+    const loadedEndless = loadEndlessProgress(fingerprint, effectiveGenre, todayKey)
     setEndlessProgress(loadedEndless)
     setSelectedEndlessRound(loadedEndless.currentRound)
-  }, [fingerprint, genre, todayKey])
+  }, [fingerprint, effectiveGenre, todayKey])
 
   const genreCounts = useMemo(() => {
-    const counts: Record<GenreKey, number> = { top: 0, pop: 0, rock: 0, hiphop: 0, edm: 0 }
+    const counts: Record<GenreKey, number> = {}
+    for (const tab of categoryTabs) {
+      counts[tab.key] = 0
+    }
     for (const t of tracks) {
-      counts.top += 1
-      if (matchesGenre(t.genreMask, 'pop')) counts.pop += 1
-      if (matchesGenre(t.genreMask, 'rock')) counts.rock += 1
-      if (matchesGenre(t.genreMask, 'hiphop')) counts.hiphop += 1
-      if (matchesGenre(t.genreMask, 'edm')) counts.edm += 1
+      for (const tab of categoryTabs) {
+        if (matchesGenre(t.genreMask, tab.key, categoryTabs)) {
+          counts[tab.key] = (counts[tab.key] ?? 0) + 1
+        }
+      }
     }
     return counts
-  }, [tracks])
+  }, [tracks, categoryTabs])
 
   const activeDateKey = mode === 'daily' ? selectedDateKey : todayKey
   const activeRoundIndex = mode === 'daily' ? 0 : selectedEndlessRound
 
   const activeGenreTracks = useMemo(
-    () => tracks.filter((t) => matchesGenre(t.genreMask, genre)),
-    [tracks, genre],
+    () => tracks.filter((t) => matchesGenre(t.genreMask, effectiveGenre, categoryTabs)),
+    [tracks, effectiveGenre, categoryTabs],
   )
 
   const targetTrack = useMemo(
-    () => pickTrackForDateAndRound(tracks, challenge.seed, genre, activeDateKey, activeRoundIndex),
-    [tracks, challenge.seed, genre, activeDateKey, activeRoundIndex],
+    () =>
+      pickTrackForDateAndRound(
+        tracks,
+        challenge.seed,
+        effectiveGenre,
+        activeDateKey,
+        activeRoundIndex,
+        categoryTabs,
+      ),
+    [tracks, challenge.seed, effectiveGenre, activeDateKey, activeRoundIndex, categoryTabs],
   )
 
   const currentRoundState: RoundState = useMemo(() => {
     if (mode === 'daily') {
-      const saved = dailyProgress[`${genre}:${selectedDateKey}`]
+      const saved = dailyProgress[`${effectiveGenre}:${selectedDateKey}`]
       if (saved && (!targetTrack || saved.targetTrackId === targetTrack.id)) {
         return saved
       }
@@ -451,7 +471,7 @@ export function App() {
       outcome: 'playing',
       targetTrackId: targetTrack?.id ?? 0,
     }
-  }, [mode, dailyProgress, endlessProgress, genre, selectedDateKey, selectedEndlessRound, targetTrack])
+  }, [mode, dailyProgress, endlessProgress, effectiveGenre, selectedDateKey, selectedEndlessRound, targetTrack])
 
   const audio = useAudioSnippet(targetTrack?.previewUrl)
 
@@ -490,11 +510,11 @@ export function App() {
   const persistRound = useCallback(
     (nextRound: RoundState) => {
       if (mode === 'daily') {
-        const updated = saveDailyRound(fingerprint, genre, selectedDateKey, nextRound)
+        const updated = saveDailyRound(fingerprint, effectiveGenre, selectedDateKey, nextRound)
         setDailyProgress(updated)
         setProgressTick((t) => t + 1)
       } else {
-        const prevEntry = loadEndlessProgress(fingerprint, genre, todayKey)
+        const prevEntry = loadEndlessProgress(fingerprint, effectiveGenre, todayKey)
         const wasAlreadyFinished =
           prevEntry.rounds[selectedEndlessRound]?.outcome !== 'playing' &&
           prevEntry.rounds[selectedEndlessRound] !== undefined
@@ -517,11 +537,11 @@ export function App() {
           streak: nextStreak,
           bestStreak: nextBest,
         }
-        saveEndlessProgress(fingerprint, genre, todayKey, nextEntry)
+        saveEndlessProgress(fingerprint, effectiveGenre, todayKey, nextEntry)
         setEndlessProgress(nextEntry)
       }
     },
-    [mode, fingerprint, genre, selectedDateKey, selectedEndlessRound, todayKey],
+    [mode, fingerprint, effectiveGenre, selectedDateKey, selectedEndlessRound, todayKey],
   )
 
   const handleSubmitGuess = () => {
@@ -620,7 +640,7 @@ export function App() {
       ...endlessProgress,
       currentRound: Math.max(currentFrontier, targetRound),
     }
-    saveEndlessProgress(fingerprint, genre, todayKey, updated)
+    saveEndlessProgress(fingerprint, effectiveGenre, todayKey, updated)
     setEndlessProgress(updated)
     setSelectedEndlessRound(targetRound)
     setResultsModalOpen(false)
@@ -649,7 +669,8 @@ export function App() {
     const text = buildShareText({
       challengeName: challenge.name,
       mode,
-      genre,
+      genre: effectiveGenre,
+      tabs: categoryTabs,
       dateKey: activeDateKey,
       endlessRound: selectedEndlessRound,
       guesses: currentRoundState.guesses,
@@ -752,15 +773,24 @@ export function App() {
       <LobbyBar
         lobbies={joinedLobbies}
         activeLobbyId={activeLobbyId}
-        activeGenre={genre}
+        activeGenre={effectiveGenre}
         todayKey={todayKey}
         progressTick={progressTick}
+        onSelectGlobal={() => {
+          saveActiveLobbyId(null)
+          setActiveLobbyId(null)
+          setPendingLiveLobby(null)
+          setChallenge(STARTER_CHALLENGE)
+          setIsStarterMix(true)
+          setGenre('top')
+        }}
         onSelectLobby={activateSavedLobby}
         onOpenNewLobby={() => setChallengeModalOpen(true)}
       />
 
       <GenreTabs
-        activeGenre={genre}
+        tabs={categoryTabs}
+        activeGenre={effectiveGenre}
         genreCounts={genreCounts}
         onSelectGenre={(nextGenre) => setGenre(nextGenre)}
       />
@@ -816,7 +846,7 @@ export function App() {
         ) : !targetTrack ? (
           <div className="status-card">
             <div className="status-card-title">
-              No {GENRE_TABS.find((t) => t.key === genre)?.label} tracks in this lobby&apos;s pool
+              No {categoryTabs.find((t) => t.key === effectiveGenre)?.label ?? 'matching'} songs in this group
             </div>
             <div className="status-card-sub">
               Switch to <strong>Top Hits</strong> to play all {tracks.length} songs, or add more Last.fm accounts.
@@ -928,7 +958,7 @@ export function App() {
 
             <PreviousDaysBar
               mode={mode}
-              genre={genre}
+              genre={effectiveGenre}
               recentDateKeys={recentDateKeys}
               selectedDateKey={selectedDateKey}
               countdown={countdown}
@@ -940,7 +970,7 @@ export function App() {
                 setSelectedEndlessRound(r)
                 if (r > endlessProgress.currentRound) {
                   const updated = { ...endlessProgress, currentRound: r }
-                  saveEndlessProgress(fingerprint, genre, todayKey, updated)
+                  saveEndlessProgress(fingerprint, effectiveGenre, todayKey, updated)
                   setEndlessProgress(updated)
                 }
               }}
@@ -973,7 +1003,8 @@ export function App() {
           track={targetTrack}
           roundState={currentRoundState}
           mode={mode}
-          genre={genre}
+          genre={effectiveGenre}
+          tabs={categoryTabs}
           dateKey={activeDateKey}
           endlessRound={selectedEndlessRound}
           challengeName={challenge.name}

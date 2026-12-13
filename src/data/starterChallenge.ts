@@ -8,7 +8,7 @@ import { GENRE_BITS } from '../lib/genres'
  */
 export const STARTER_CHALLENGE: ChallengePayload = {
   version: 1,
-  name: 'Starter Mix',
+  name: 'Global',
   seed: 20261212,
   period: 'weeks12',
   cutoffTs: 1796601600,

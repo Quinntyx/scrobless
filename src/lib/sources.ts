@@ -1,6 +1,6 @@
 import type { ChallengePayload, CompactTrack } from '../types'
 import { extractArtists, normalizeArtistToken, normalizeTrackTitle } from './artistMatch'
-import { classifyGenreMask } from './genres'
+import { selectDynamicCategories } from './genres'
 import { hydrateCompactTracks, resolveTrackOnItunes, scoreItunesCandidate } from './itunes'
 import { buildChallengeFromCandidates, fetchGroupScrobbles, type AggregatedScrobbleTrack } from './lastfm'
 import { getLastCompletedWeekCutoffTs } from './magicLink'
@@ -238,7 +238,10 @@ export async function buildStatsFmGroup(options: {
   const directItems = selected.filter((s) => s.appleMusicId !== null)
   const fallbackItems = selected.filter((s) => s.appleMusicId === null)
 
-  const compactMap = new Map<number, CompactTrack>()
+  const resolvedRows = new Map<
+    number,
+    { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
+  >()
 
   if (directItems.length > 0) {
     const prelimCompact: CompactTrack[] = directItems.map((d) => ({
@@ -255,46 +258,58 @@ export async function buildStatsFmGroup(options: {
       }
     }
     for (const h of hydrated) {
-      if (compactMap.size >= targetPoolSize) break
-      compactMap.set(h.id, {
+      if (resolvedRows.size >= targetPoolSize) break
+      resolvedRows.set(h.id, {
         id: h.id,
-        genreMask: classifyGenreMask(h.primaryGenre, tagById.get(h.id) ?? []),
         listenerMask: h.listenerMask,
+        primaryGenre: h.primaryGenre,
+        tags: tagById.get(h.id) ?? [],
+        releaseYear: h.releaseYear,
       })
     }
   }
 
   // Fill any remaining slots for tracks without Apple Music IDs via iTunes Search
-  for (let i = 0; i < fallbackItems.length && compactMap.size < targetPoolSize; i++) {
+  for (let i = 0; i < fallbackItems.length && resolvedRows.size < targetPoolSize; i++) {
     const cand = fallbackItems[i]
     const res = await resolveTrackOnItunes(cand.artist, cand.title, cand.tags)
-    if (res && !compactMap.has(res.cached.id)) {
-      compactMap.set(res.cached.id, {
+    if (res && !resolvedRows.has(res.cached.id)) {
+      resolvedRows.set(res.cached.id, {
         id: res.cached.id,
-        genreMask: res.genreMask,
         listenerMask: cand.listenerMask,
+        primaryGenre: res.cached.primaryGenre,
+        tags: cand.tags,
+        releaseYear: res.cached.releaseYear,
       })
     }
     onProgress?.({
-      message: `Matching songs (${compactMap.size} ready)...`,
+      message: `Matching songs (${resolvedRows.size} ready)...`,
       pct: 80 + Math.round(((i + 1) / Math.max(1, fallbackItems.length)) * 18),
     })
   }
 
-  const tracks = Array.from(compactMap.values()).sort((a, b) => a.id - b.id)
-  if (tracks.length === 0) {
+  const sortedRows = Array.from(resolvedRows.values()).sort((a, b) => a.id - b.id)
+  if (sortedRows.length === 0) {
     throw new Error('Could not find playable previews for those tracks.')
   }
+
+  const { categories, masks } = selectDynamicCategories(sortedRows)
+  const tracks: CompactTrack[] = sortedRows.map((row, idx) => ({
+    id: row.id,
+    genreMask: masks[idx] ?? 0,
+    listenerMask: row.listenerMask,
+  }))
 
   onProgress?.({ message: 'Ready!', pct: 100 })
 
   return {
-    version: 1,
+    version: 2,
     name: name.trim() || users.join(' + '),
     seed: generateChallengeSeed(),
     period: 'weeks12',
     cutoffTs,
     users,
+    categories,
     tracks,
   }
 }
@@ -401,7 +416,10 @@ export async function buildArtistsGroup(options: {
   const cutoffTs = getLastCompletedWeekCutoffTs()
   const perArtist = Math.max(5, Math.min(12, Math.ceil(90 / Math.max(1, artists.length))))
 
-  const compactMap = new Map<number, CompactTrack>()
+  const resolvedRows = new Map<
+    number,
+    { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
+  >()
 
   for (let i = 0; i < artists.length; i++) {
     const artist = artists[i]
@@ -425,6 +443,7 @@ export async function buildArtistsGroup(options: {
         artistName?: string
         previewUrl?: string
         primaryGenreName?: string
+        releaseDate?: string
       }>
     }
 
@@ -432,36 +451,46 @@ export async function buildArtistsGroup(options: {
     let added = 0
     for (const r of data.results ?? []) {
       if (!r.trackId || !r.trackName || !r.artistName || !r.previewUrl) continue
-      // Reuse spam/artist check
       const score = scoreItunesCandidate(r, artist, r.trackName)
       if (score < 60) continue
       const normTitle = normalizeTrackTitle(r.trackName)
-      if (seenTitles.has(normTitle) || compactMap.has(r.trackId)) continue
+      if (seenTitles.has(normTitle) || resolvedRows.has(r.trackId)) continue
       seenTitles.add(normTitle)
-      compactMap.set(r.trackId, {
+      const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
+      resolvedRows.set(r.trackId, {
         id: r.trackId,
-        genreMask: classifyGenreMask(r.primaryGenreName || 'Pop', []),
         listenerMask: 1 << i,
+        primaryGenre: r.primaryGenreName || 'Pop',
+        tags: [],
+        releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
       })
       added++
       if (added >= perArtist) break
     }
   }
 
-  const tracks = Array.from(compactMap.values()).sort((a, b) => a.id - b.id)
-  if (tracks.length === 0) {
+  const sortedRows = Array.from(resolvedRows.values()).sort((a, b) => a.id - b.id)
+  if (sortedRows.length === 0) {
     throw new Error('Could not find songs for those artists. Check spelling and try again.')
   }
+
+  const { categories, masks } = selectDynamicCategories(sortedRows)
+  const tracks: CompactTrack[] = sortedRows.map((row, idx) => ({
+    id: row.id,
+    genreMask: masks[idx] ?? 0,
+    listenerMask: row.listenerMask,
+  }))
 
   onProgress?.({ message: 'Ready!', pct: 100 })
 
   return {
-    version: 1,
+    version: 2,
     name: name.trim() || artists.slice(0, 3).join(', '),
     seed: generateChallengeSeed(),
     period: 'overall',
     cutoffTs,
     users: artists,
+    categories,
     tracks,
   }
 }

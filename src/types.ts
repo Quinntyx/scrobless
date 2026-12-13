@@ -1,4 +1,11 @@
-export type GenreKey = 'top' | 'pop' | 'rock' | 'hiphop' | 'edm'
+export type GenreKey = string
+
+export interface CategoryTab {
+  key: GenreKey
+  label: string
+  /** 0 for Top Hits (all tracks), or bitmask (1, 2, 4, 8) for dynamic category index 0..3 */
+  bit: number
+}
 
 export type GameMode = 'daily' | 'endless'
 
@@ -9,20 +16,22 @@ export type LastfmPeriod = 'weeks4' | 'weeks12' | 'weeks26' | 'overall' | '12mon
 export interface CompactTrack {
   /** iTunes canonical track ID (up to 48-bit unsigned int) */
   id: number
-  /** Bitmask of GENRE_BITS (pop=1, rock=2, hiphop=4, edm=8) */
+  /** Bitmask of the challenge's dynamic categories (bit i -> categories[i]) */
   genreMask: number
   /** Bitmask of indices into ChallengePayload.users (up to 16 accounts) */
   listenerMask: number
 }
 
 export interface ChallengePayload {
-  version: 1
+  version: 1 | 2
   name: string
   seed: number
   period: LastfmPeriod
   /** Unix timestamp (seconds) of the historical completed-week cutoff so new scrobbles never desync a lobby */
   cutoffTs: number
   users: string[]
+  /** Locked category labels (up to 4) derived from the pool's statistical tag distribution */
+  categories?: string[]
   tracks: CompactTrack[]
 }
 
@@ -50,6 +59,7 @@ export interface Track {
   artworkUrl: string
   previewUrl: string
   primaryGenre: string
+  releaseYear?: number
   genreMask: number
   listenerMask: number
   listeners: string[]

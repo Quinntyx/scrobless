@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { evaluateGuess, extractArtists, normalizeTrackTitle } from './artistMatch'
-import { classifyGenreMask, GENRE_BITS } from './genres'
+import { classifyGenreMask, GENRE_BITS, selectDynamicCategories } from './genres'
 import { parseLastfmUsernames, parseManualOrCsvTracks } from './lastfm'
 import {
   decodeChallenge,
@@ -291,5 +291,65 @@ describe('personal stats aggregation', () => {
     expect(allStats.winRate).toBe(75)
     expect(allStats.averageGuesses).toBe(2.3)
     expect(allStats.distribution).toEqual({ 1: 1, 2: 1, 3: 0, 4: 1, 5: 0, X: 1 })
+  })
+})
+
+describe('dynamic statistical category generation & v2 magic links', () => {
+  it('selects genres that reflect the pool distribution instead of rigid tabs', () => {
+    const pool = [
+      { primaryGenre: 'Metal', tags: ['metal', 'thrash'], releaseYear: 1991 },
+      { primaryGenre: 'Metal', tags: ['metal', 'djent'], releaseYear: 2016 },
+      { primaryGenre: 'Metal', tags: ['metal'], releaseYear: 2020 },
+      { primaryGenre: 'Alternative', tags: ['indie rock', 'shoegaze'], releaseYear: 2014 },
+      { primaryGenre: 'Alternative', tags: ['indie rock'], releaseYear: 2018 },
+      { primaryGenre: 'Alternative', tags: ['indie rock'], releaseYear: 2022 },
+      { primaryGenre: 'Country', tags: ['country'], releaseYear: 2008 },
+      { primaryGenre: 'Country', tags: ['country'], releaseYear: 2012 },
+      { primaryGenre: 'Jazz', tags: ['jazz'], releaseYear: 1965 },
+      { primaryGenre: 'Jazz', tags: ['jazz'], releaseYear: 1972 },
+    ]
+
+    const { categories, masks } = selectDynamicCategories(pool)
+    expect(categories).toContain('Metal')
+    expect(categories).toContain('Country')
+    expect(categories).toContain('Jazz')
+    expect(categories).not.toContain('EDM')
+    expect(categories).not.toContain('Hip Hop')
+    expect(masks.some((m) => m !== 0)).toBe(true)
+
+    // Deterministic regardless of input ordering (category labels stay identical)
+    const reversed = selectDynamicCategories(pool.slice().reverse())
+    expect(reversed.categories).toEqual(categories)
+  })
+
+  it('uses chronological decades to partition homogeneous single-artist pools', () => {
+    const singleArtistPool = [
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2008 },
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2009 },
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2014 },
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2017 },
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2022 },
+      { primaryGenre: 'Pop', tags: [], releaseYear: 2024 },
+    ]
+    const { categories } = selectDynamicCategories(singleArtistPool)
+    expect(categories).toEqual(['2000s', '2010s', '2020s'])
+  })
+
+  it('round-trips v2 magic links carrying locked dynamic categories', () => {
+    const v2Payload: ChallengePayload = {
+      version: 2,
+      name: 'Taylor Swift',
+      seed: 12345,
+      period: 'overall',
+      cutoffTs: 1796601600,
+      users: ['Taylor Swift'],
+      categories: ['Country', '2010s', '2020s'],
+      tracks: [
+        { id: 1649434293, genreMask: 0b100, listenerMask: 1 },
+        { id: 1468058171, genreMask: 0b010, listenerMask: 1 },
+      ],
+    }
+    const token = encodeChallenge(v2Payload)
+    expect(decodeChallenge(token)).toEqual(v2Payload)
   })
 })

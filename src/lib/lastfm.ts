@@ -1,5 +1,6 @@
 import type { ChallengePayload, CompactTrack, LastfmPeriod } from '../types'
 import { normalizeArtistToken, normalizeTrackTitle } from './artistMatch'
+import { selectDynamicCategories } from './genres'
 import { resolveTrackOnItunes } from './itunes'
 import { getLastCompletedWeekCutoffTs } from './magicLink'
 import { generateChallengeSeed } from './prng'
@@ -414,34 +415,46 @@ export async function buildChallengeFromCandidates(options: {
   const { name, users, period, cutoffTs, candidates, maxResolved = 100, onProgress } = options
   const seed = options.seed ?? generateChallengeSeed()
 
-  const resolvedMap = new Map<number, CompactTrack>()
+  const resolvedRows = new Map<
+    number,
+    { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
+  >()
   let processed = 0
   const toResolve = candidates.slice(0, Math.min(candidates.length, maxResolved + 40))
 
   // Polite concurrency of 3 against iTunes Search to stay comfortably under rate limits
   await runPool(toResolve, 3, async (cand) => {
-    if (resolvedMap.size >= maxResolved) return
+    if (resolvedRows.size >= maxResolved) return
     const res = await resolveTrackOnItunes(cand.artist, cand.title, cand.tags)
     processed++
-    if (res && !resolvedMap.has(res.cached.id) && resolvedMap.size < maxResolved) {
-      resolvedMap.set(res.cached.id, {
+    if (res && !resolvedRows.has(res.cached.id) && resolvedRows.size < maxResolved) {
+      resolvedRows.set(res.cached.id, {
         id: res.cached.id,
-        genreMask: res.genreMask,
         listenerMask: cand.listenerMask || 1,
+        primaryGenre: res.cached.primaryGenre,
+        tags: cand.tags,
+        releaseYear: res.cached.releaseYear,
       })
     }
     onProgress?.({
       phase: 'itunes',
-      message: `Matching audio previews (${resolvedMap.size} ready, checked ${processed}/${toResolve.length})...`,
+      message: `Matching audio previews (${resolvedRows.size} ready, checked ${processed}/${toResolve.length})...`,
       completed: processed,
       total: Math.max(1, toResolve.length),
     })
   })
 
-  const tracks = Array.from(resolvedMap.values()).sort((a, b) => a.id - b.id)
-  if (tracks.length === 0) {
+  const sortedRows = Array.from(resolvedRows.values()).sort((a, b) => a.id - b.id)
+  if (sortedRows.length === 0) {
     throw new Error('No playable tracks could be matched on iTunes from those scrobbles.')
   }
+
+  const { categories, masks } = selectDynamicCategories(sortedRows)
+  const tracks: CompactTrack[] = sortedRows.map((row, idx) => ({
+    id: row.id,
+    genreMask: masks[idx] ?? 0,
+    listenerMask: row.listenerMask,
+  }))
 
   onProgress?.({
     phase: 'done',
@@ -451,12 +464,13 @@ export async function buildChallengeFromCandidates(options: {
   })
 
   return {
-    version: 1,
+    version: 2,
     name: name.trim() || users.join(' + ') || 'Scrobless Group',
     seed,
     period,
     cutoffTs,
     users,
+    categories,
     tracks,
   }
 }

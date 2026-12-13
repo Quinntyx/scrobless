@@ -21,12 +21,14 @@ export function StatsModal({
   const starterFp = useMemo(() => getChallengeFingerprint(STARTER_CHALLENGE), [])
 
   const scopeOptions = useMemo(() => {
-    const list: Array<{ id: string; label: string }> = [{ id: 'all', label: 'All Groups' }]
+    const list: Array<{ id: string; label: string }> = [
+      { id: 'all', label: 'All Groups' },
+      { id: starterFp, label: 'Global' },
+    ]
     for (const l of joinedLobbies) {
-      list.push({ id: l.id, label: l.name })
-    }
-    if (!joinedLobbies.some((l) => l.id === starterFp)) {
-      list.push({ id: starterFp, label: 'Starter Mix' })
+      if (l.id !== starterFp) {
+        list.push({ id: l.id, label: l.name })
+      }
     }
     return list
   }, [joinedLobbies, starterFp])

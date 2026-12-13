@@ -1,13 +1,13 @@
 import { useEffect } from 'react'
 import { ArrowRight, Check, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
-import type { GameMode, GenreKey, RoundState, Track } from '../types'
-import { GENRE_TABS } from '../lib/genres'
+import type { CategoryTab, GameMode, GenreKey, RoundState, Track } from '../types'
 
 interface ResultsModalProps {
   track: Track
   roundState: RoundState
   mode: GameMode
   genre: GenreKey
+  tabs: readonly CategoryTab[]
   dateKey: string
   endlessRound: number
   challengeName: string
@@ -24,6 +24,7 @@ export function ResultsModal({
   roundState,
   mode,
   genre,
+  tabs,
   dateKey,
   endlessRound,
   challengeName,
@@ -35,7 +36,7 @@ export function ResultsModal({
   onClose,
 }: ResultsModalProps) {
   const won = roundState.outcome === 'won'
-  const genreLabel = GENRE_TABS.find((t) => t.key === genre)?.label ?? 'Top Hits'
+  const genreLabel = tabs.find((t) => t.key === genre)?.label ?? 'Top Hits'
 
   useEffect(() => {
     const prev = document.body.style.overflow
