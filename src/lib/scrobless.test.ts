@@ -10,7 +10,7 @@ import {
   encodeLiveLobby,
   getLastCompletedWeekCutoffTs,
 } from './magicLink'
-import { pickTrackForDateAndRound } from './prng'
+import { feistelPermute, pickTrackForDateAndRound } from './prng'
 import type { ChallengePayload, Track } from '../types'
 
 describe('artistMatch & Songless evaluation rules', () => {
@@ -167,6 +167,24 @@ describe('deterministic date-seeded PRNG synchronization', () => {
   it('filters strictly by genre category', () => {
     const rockPick = pickTrackForDateAndRound(poolA, 424242, 'rock', '2026-12-12', 0)
     expect(rockPick?.id).toBe(404)
+  })
+
+  it('evaluates high round indices directly in O(1) as a bijection for every pool size', () => {
+    for (const size of [1, 2, 3, 5, 7, 16, 39, 64, 100]) {
+      const seen = new Set<number>()
+      for (let i = 0; i < size; i++) {
+        const out = feistelPermute(i, size, 9912345)
+        expect(out).toBeGreaterThanOrEqual(0)
+        expect(out).toBeLessThan(size)
+        seen.add(out)
+      }
+      expect(seen.size).toBe(size)
+    }
+
+    // Jumping straight to round 499 gives identical deterministic output across devices
+    const pickA500 = pickTrackForDateAndRound(poolA, 424242, 'top', '2026-12-12', 499)
+    const pickB500 = pickTrackForDateAndRound(poolB, 424242, 'top', '2026-12-12', 499)
+    expect(pickA500?.id).toBe(pickB500?.id)
   })
 })
 

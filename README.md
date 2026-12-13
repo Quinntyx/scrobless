@@ -21,7 +21,7 @@ It matches each track against the iTunes Search API for playable `.m4a` previews
 
 When a player opens a join link, Scrobless saves that lobby into `localStorage` and strips the hash back to the base URL. After joining once, you can open Scrobless directly each day and click through every lobby you belong to from the lobby bar.
 
-Both **Daily Challenge** (including the previous 7 days) and **Unlimited Mode** pick songs with a deterministic `fnv1a32` + `mulberry32` shuffle seeded by `(lobbySeed, genre, YYYY-MM-DD, cycle)`. Daily results and the current day's endless round index are stored in `localStorage` (with a cookie mirror for endless round counts) so reloading keeps devices in the same lobby on the same sequence of songs.
+Both **Daily Challenge** (including the previous 7 days) and **Unlimited Mode** compute each game's track directly in O(1) time using a keyed cycle-walking Feistel permutation seeded by `(lobbySeed, genre, YYYY-MM-DD, cycle)`, so jumping straight to game 500 does not step through 499 earlier PRNG outputs or shuffle the pool while still avoiding repeats within each pass. Daily results and the current day's endless round index are stored in `localStorage` (with a cookie mirror for endless round counts) so reloading keeps devices in the same lobby on the same sequence of songs.
 
 ## Running locally
 

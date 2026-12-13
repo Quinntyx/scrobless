@@ -14,31 +14,51 @@ export function fnv1a32(input: string): number {
 }
 
 /**
- * Mulberry32 deterministic PRNG returning values in [0, 1).
+ * Computes a fresh deterministic seed directly for a given `(challengeSeed, genre, dateKey, cycle)`.
  */
-export function mulberry32(seed: number): () => number {
-  let a = seed >>> 0
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = Math.imul(a ^ (a >>> 15), 1 | a)
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
+export function getCycleSeed(
+  challengeSeed: number,
+  genre: GenreKey,
+  dateKey: string,
+  cycle: number,
+): number {
+  return fnv1a32(`scrobless:v2|${challengeSeed}|${genre}|${dateKey}|cycle:${cycle}`)
 }
 
 /**
- * Deterministic Fisher-Yates shuffle that does not mutate the input array.
+ * Computes a deterministic O(1) permutation of `index` in `[0, length - 1]` using a
+ * 4-round cycle-walking Feistel network keyed by `seed`.
+ *
+ * Jumping directly to game #500 (or #100,000) runs in O(1) time without discarding
+ * previous PRNG outputs or shuffling the full pool, while still guaranteeing every
+ * track in the pool plays exactly once per full cycle with no repeats.
  */
-export function seededShuffle<T>(items: readonly T[], seed: number): T[] {
-  const result = items.slice()
-  const rng = mulberry32(seed)
-  for (let i = result.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1))
-    const tmp = result[i]
-    result[i] = result[j]
-    result[j] = tmp
-  }
-  return result
+export function feistelPermute(index: number, length: number, seed: number): number {
+  if (length <= 1) return 0
+
+  const bits = Math.max(2, Math.ceil(Math.log2(length)))
+  const halfBits = Math.ceil(bits / 2)
+  const halfMask = (1 << halfBits) - 1
+
+  let x = ((index % length) + length) % length
+  do {
+    let left = (x >>> halfBits) & halfMask
+    let right = x & halfMask
+    for (let round = 0; round < 4; round++) {
+      // Mix round, seed, and right half with avalanche multiplication
+      let h = (right ^ seed ^ Math.imul(round + 1, 0x9e3779b1)) >>> 0
+      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0
+      const f = ((h ^ (h >>> 16)) >>> 0) & halfMask
+      const nextLeft = right
+      const nextRight = (left ^ f) & halfMask
+      left = nextLeft
+      right = nextRight
+    }
+    x = (left << halfBits) | right
+  } while (x >= length)
+
+  return x
 }
 
 /**
@@ -92,15 +112,14 @@ export function formatCountdownToMidnight(now: Date = new Date()): string {
 }
 
 /**
- * Picks a deterministic track for a given (challengeSeed, genre, dateKey, roundIndex).
+ * Picks a deterministic track in O(1) time for a given `(challengeSeed, genre, dateKey, roundIndex)`.
  *
- * - roundIndex = 0 is the Daily Challenge song for `dateKey`.
- * - roundIndex = 1, 2, 3, ... are the synced Endless Mode rounds for `dateKey`.
+ * - `roundIndex = 0` is the Daily Challenge song for `dateKey`.
+ * - `roundIndex = 1, 2, 3, ...` are the synced Endless Mode rounds for `dateKey`.
  *
- * Because all players sort the pool canonically by track ID and seed the PRNG from
- * `(challengeSeed, genre, dateKey, cycle)`, every device playing the same magic link
- * on the same day plays the exact same Daily track AND the exact same Endless sequence,
- * without repeating within a full pass through the pool.
+ * Uses a keyed Feistel permutation per cycle so jumping straight to game #500 computes
+ * directly from `(dateKey, roundIndex)` without stepping through rounds 0..499 or shuffling
+ * the full array, while preventing duplicate tracks within each full cycle.
  */
 export function pickTrackForDateAndRound(
   tracks: readonly Track[],
@@ -120,9 +139,9 @@ export function pickTrackForDateAndRound(
   const cycle = Math.floor(safeRound / filtered.length)
   const offset = safeRound % filtered.length
 
-  const seed = fnv1a32(`scrobless:v1|${challengeSeed}|${genre}|${dateKey}|cycle:${cycle}`)
-  const order = seededShuffle(filtered, seed)
-  return order[offset] ?? null
+  const seed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
+  const permutedIndex = feistelPermute(offset, filtered.length, seed)
+  return filtered[permutedIndex] ?? null
 }
 
 /**
