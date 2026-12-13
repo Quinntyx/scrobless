@@ -469,6 +469,7 @@ export interface StatsFmArtistCandidate {
   name?: string
   followers?: number
   genres?: string[]
+  externalIds?: { appleMusic?: string[] }
 }
 
 interface StatsFmArtistSearchResult {
@@ -497,11 +498,21 @@ const ARTIST_SPAM_TERMS = [
   'commentary',
   'sped up',
   'slowed',
+  '(mixed)',
+  '[mixed]',
 ]
 
 function isArtistSpamTrack(title: string): boolean {
   const low = title.toLowerCase()
   return ARTIST_SPAM_TERMS.some((term) => low.includes(term))
+}
+
+function versionSortRank(title: string): number {
+  const low = title.toLowerCase()
+  if (/\b(remix|reimagined|acoustic|live|vip|flip|edit|demo|instrumental)\b/.test(low)) {
+    return 1
+  }
+  return 0
 }
 
 /**
@@ -585,21 +596,17 @@ async function searchStatsFmArtistCandidates(artistName: string): Promise<StatsF
 
 async function fetchStatsFmTracksForArtistId(
   artistId: number,
-  maxPages: number,
+  limit: number,
 ): Promise<Array<{ id: number; title: string }>> {
   try {
-    const allItems: StatsFmArtistTrack[] = []
-    for (let page = 0; page < maxPages; page++) {
-      const tracksRes = await fetch(
-        `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100&offset=${page * 100}`,
-      )
-      if (!tracksRes.ok) break
-      const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
-      const pageItems = tracksData.items ?? []
-      allItems.push(...pageItems)
-      if (pageItems.length < 100) break
-    }
-    const items = allItems
+    // Note: stats.fm /artists/{id}/tracks returns HTTP 500 when `offset` is passed,
+    // but accepts up to `limit=200` directly in a single request.
+    const tracksRes = await fetch(
+      `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=${limit}`,
+    )
+    if (!tracksRes.ok) return []
+    const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
+    const items = (tracksData.items ?? [])
       .filter(
         (t) =>
           t.name &&
@@ -607,7 +614,11 @@ async function fetchStatsFmTracksForArtistId(
           /^\d+$/.test(t.externalIds.appleMusic[0]) &&
           !isArtistSpamTrack(t.name),
       )
-      .sort((a, b) => (b.spotifyPopularity ?? 0) - (a.spotifyPopularity ?? 0))
+      .sort((a, b) => {
+        const vr = versionSortRank(a.name!) - versionSortRank(b.name!)
+        if (vr !== 0) return vr
+        return (b.spotifyPopularity ?? 0) - (a.spotifyPopularity ?? 0)
+      })
 
     const seenTitles = new Set<string>()
     const tracks: Array<{ id: number; title: string }> = []
@@ -626,6 +637,59 @@ async function fetchStatsFmTracksForArtistId(
   }
 }
 
+interface ItunesArtistLookupSong {
+  wrapperType?: string
+  trackId?: number
+  trackName?: string
+  artistName?: string
+  previewUrl?: string
+  primaryGenreName?: string
+  releaseDate?: string
+}
+
+async function fetchItunesSongsByAppleArtistId(
+  appleArtistId: string,
+  expectedArtist: string,
+  cutoffYear?: number,
+): Promise<Array<{ id: number; title: string; artist: string; primaryGenre: string; releaseYear?: number }>> {
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/lookup?id=${encodeURIComponent(appleArtistId)}&entity=song&limit=200`,
+    )
+    if (!res.ok) return []
+    const data = (await res.json()) as { results?: ItunesArtistLookupSong[] }
+    const songs = (data.results ?? [])
+      .filter(
+        (r): r is Required<Pick<ItunesArtistLookupSong, 'trackId' | 'trackName' | 'artistName' | 'previewUrl'>> & ItunesArtistLookupSong =>
+          r.wrapperType === 'track' &&
+          Boolean(r.trackId && r.trackName && r.artistName && r.previewUrl) &&
+          !isArtistSpamTrack(r.trackName!),
+      )
+      .sort((a, b) => versionSortRank(a.trackName) - versionSortRank(b.trackName))
+
+    const seen = new Set<string>()
+    const out: Array<{ id: number; title: string; artist: string; primaryGenre: string; releaseYear?: number }> = []
+    for (const r of songs) {
+      if (!verifyHydratedTrackMatch({ title: r.trackName, artist: r.artistName }, expectedArtist)) continue
+      const parsedYear = r.releaseDate ? Number(r.releaseDate.slice(0, 4)) : undefined
+      if (cutoffYear && parsedYear && parsedYear > cutoffYear) continue
+      const key = `${normalizeArtistToken(r.artistName)}|${normalizeTrackTitle(r.trackName)}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: r.trackId,
+        title: r.trackName,
+        artist: r.artistName,
+        primaryGenre: r.primaryGenreName || 'Pop',
+        releaseYear: parsedYear && Number.isFinite(parsedYear) ? parsedYear : undefined,
+      })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 export async function buildArtistsGroup(options: {
   name: string
   artists: string[]
@@ -637,8 +701,7 @@ export async function buildArtistsGroup(options: {
   const cutoffTs = options.cutoffTs ?? getLastCompletedWeekCutoffTs()
   const seed = options.seed ?? generateChallengeSeed()
   const cutoffYear = cutoffTs > 0 ? new Date(cutoffTs * 1000).getUTCFullYear() : undefined
-  // Paginate deeper for smaller artist lists while keeping huge lists responsive; no artificial track count cap
-  const pagesPerArtist = artists.length <= 5 ? 5 : artists.length <= 20 ? 2 : 1
+  const statsFmLimit = artists.length <= 20 ? 200 : 100
 
   const CONCURRENCY = 6
 
@@ -680,7 +743,6 @@ export async function buildArtistsGroup(options: {
     number,
     { expectedArtist: string; expectedTitle: string; tags: string[] }
   >()
-  const missedArtists: Array<{ name: string; index: number }> = []
 
   for (let i = 0; i < artists.length; i += CONCURRENCY) {
     const batchIndices = Array.from(
@@ -696,7 +758,7 @@ export async function buildArtistsGroup(options: {
       batchIndices.map((idx) => {
         const matched = matchedArtists[idx]
         if (!matched?.id) return Promise.resolve([])
-        return fetchStatsFmTracksForArtistId(matched.id, pagesPerArtist)
+        return fetchStatsFmTracksForArtistId(matched.id, statsFmLimit)
       }),
     )
 
@@ -705,10 +767,6 @@ export async function buildArtistsGroup(options: {
       const artistName = artists[artistIdx]
       const matched = matchedArtists[artistIdx]
       const tracks = trackLists[j]
-      if (tracks.length === 0) {
-        missedArtists.push({ name: artistName, index: artistIdx })
-        continue
-      }
       for (const item of tracks) {
         if (!directCandidates.has(item.id)) {
           directCandidates.set(item.id, {
@@ -726,6 +784,7 @@ export async function buildArtistsGroup(options: {
     { id: number; listenerMask: number; primaryGenre: string; tags: string[]; releaseYear?: number }
   >()
   const acceptedPerArtist = new Map<string, number>()
+  const seenHydratedKeys = new Set<string>()
 
   // Stage 2: Batch-verify all direct Apple Music IDs (80 IDs per request) AND confirm artist/remix match
   if (directCandidates.size > 0) {
@@ -739,11 +798,10 @@ export async function buildArtistsGroup(options: {
       const ratio = total > 0 ? loaded / total : 1
       onProgress?.({
         message: `Loading previews (${loaded}/${total})...`,
-        pct: 68 + Math.round(ratio * 18),
+        pct: 68 + Math.round(ratio * 16),
       })
     })
 
-    const seenHydratedKeys = new Set<string>()
     for (const h of hydrated) {
       const meta = directCandidates.get(h.id)
       if (!meta) continue
@@ -770,17 +828,56 @@ export async function buildArtistsGroup(options: {
     }
   }
 
-  // Include any artists whose stats.fm candidates all failed crosswalk verification in the fallback list
+  // Stage 2b: Enrich directly from Apple Music Artist Lookup for smaller lists (<= 20 artists)
+  // AND any artist in larger lists that stats.fm returned 0 Apple Music track IDs for.
+  const appleArtistEnrichTargets: Array<{ artistName: string; appleArtistId: string; tags: string[] }> = []
   for (let i = 0; i < artists.length; i++) {
     const artistName = artists[i]
-    const key = normalizeArtistToken(artistName)
-    if ((acceptedPerArtist.get(key) ?? 0) === 0 && !missedArtists.some((m) => m.index === i)) {
-      missedArtists.push({ name: artistName, index: i })
+    const matched = matchedArtists[i]
+    const appleArtistId = matched?.externalIds?.appleMusic?.[0]
+    if (!appleArtistId || !/^\d+$/.test(appleArtistId)) continue
+    const artistKey = normalizeArtistToken(artistName)
+    if (artists.length <= 20 || (acceptedPerArtist.get(artistKey) ?? 0) === 0) {
+      appleArtistEnrichTargets.push({
+        artistName,
+        appleArtistId,
+        tags: matched?.genres ?? [],
+      })
     }
   }
 
-  // Stage 3: Polite iTunes Search fallback ONLY for artists missed by stats.fm (never crashes batch)
-  const fallbackTargets = missedArtists.slice(0, 20)
+  for (let i = 0; i < appleArtistEnrichTargets.length; i++) {
+    const target = appleArtistEnrichTargets[i]
+    onProgress?.({
+      message: `Loading full catalog for ${target.artistName}...`,
+      pct: 84 + Math.round(((i + 1) / Math.max(1, appleArtistEnrichTargets.length)) * 8),
+    })
+    const catalogSongs = await fetchItunesSongsByAppleArtistId(
+      target.appleArtistId,
+      target.artistName,
+      cutoffYear,
+    )
+    const artistKey = normalizeArtistToken(target.artistName)
+    for (const song of catalogSongs) {
+      const dedupeKey = `${normalizeArtistToken(song.artist)}|${normalizeTrackTitle(song.title)}`
+      if (seenHydratedKeys.has(dedupeKey) || resolvedRows.has(song.id)) continue
+      seenHydratedKeys.add(dedupeKey)
+      acceptedPerArtist.set(artistKey, (acceptedPerArtist.get(artistKey) ?? 0) + 1)
+      resolvedRows.set(song.id, {
+        id: song.id,
+        listenerMask: 0,
+        primaryGenre: song.primaryGenre,
+        tags: target.tags,
+        releaseYear: song.releaseYear,
+      })
+    }
+  }
+
+  // Stage 3: Polite iTunes Search fallback ONLY for artists that still have 0 tracks after stats.fm + Apple Artist Lookup
+  const fallbackTargets = artists
+    .map((name, index) => ({ name, index }))
+    .filter((entry) => (acceptedPerArtist.get(normalizeArtistToken(entry.name)) ?? 0) === 0)
+    .slice(0, 20)
   let consecutiveFailures = 0
   for (let i = 0; i < fallbackTargets.length; i++) {
     const { name: artist } = fallbackTargets[i]
