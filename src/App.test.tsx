@@ -457,4 +457,35 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     fireEvent.keyDown(window, { key: 'Enter' })
     expect(screen.getByTitle('Endless Round #3')).toHaveClass('selected')
   })
+
+  it('preserves New Group draft across accidental closes and blocks backdrop dismissal with unsaved chips', async () => {
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getAllByRole('button', { name: /^New Group$/i }).length).toBeGreaterThan(0)
+    })
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^New Group$/i })[0])
+    fireEvent.click(screen.getByRole('button', { name: /^Artists$/i }))
+    const composer = screen.getByPlaceholderText(/Type an artist and press Enter/i)
+    fireEvent.change(composer, { target: { value: 'DROELOE' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    fireEvent.change(composer, { target: { value: 'San Holo' } })
+    fireEvent.keyDown(composer, { key: 'Enter' })
+    expect(screen.getByText('DROELOE')).toBeInTheDocument()
+    expect(screen.getByText('San Holo')).toBeInTheDocument()
+
+    // Clicking the modal backdrop with unsaved chips must NOT close/wipe the modal
+    const dialog = screen.getByRole('dialog', { name: /New group/i })
+    fireEvent.click(dialog)
+    expect(screen.getByRole('dialog', { name: /New group/i })).toBeInTheDocument()
+    expect(screen.getByText('DROELOE')).toBeInTheDocument()
+
+    // Intentionally closing via X and reopening restores the saved draft
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
+    expect(screen.queryByRole('dialog', { name: /New group/i })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getAllByRole('button', { name: /^New Group$/i })[0])
+    expect(screen.getByText('DROELOE')).toBeInTheDocument()
+    expect(screen.getByText('San Holo')).toBeInTheDocument()
+  })
 })

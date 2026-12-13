@@ -14,7 +14,7 @@ import type {
   SearchCandidate,
   Track,
 } from './types'
-import { STARTER_CHALLENGE } from './data/starterChallenge'
+import { GLOBAL_PREHYDRATED_TRACKS, STARTER_CHALLENGE } from './data/starterChallenge'
 import { evaluateGuess } from './lib/artistMatch'
 import { MAX_ATTEMPTS, STAGE_DURATIONS, TOTAL_CLIP_SECONDS, getChallengeTabs, matchesGenre } from './lib/genres'
 import { hydrateCompactTracks } from './lib/itunes'
@@ -380,6 +380,12 @@ export function App() {
   // Hydrate iTunes metadata & audio preview URLs whenever `challenge` changes
   useEffect(() => {
     if (pendingLiveLobby) return
+    if (challenge === STARTER_CHALLENGE) {
+      setTracks([...GLOBAL_PREHYDRATED_TRACKS])
+      setLoadError(null)
+      setLoadingTracks(false)
+      return
+    }
     let cancelled = false
     setLoadingTracks(true)
     setLoadError(null)

@@ -14,6 +14,7 @@ import { feistelPermute, pickTrackForDateAndRound } from './prng'
 import { parsePeopleInput } from './sources'
 import { computePersonalStats } from './stats'
 import { saveDailyRound, saveEndlessProgress } from './storage'
+import { GLOBAL_PREHYDRATED_TRACKS, STARTER_CHALLENGE } from '../data/starterChallenge'
 import type { ChallengePayload, Track } from '../types'
 
 describe('artistMatch & Songless evaluation rules', () => {
@@ -351,5 +352,25 @@ describe('dynamic statistical category generation & v2 magic links', () => {
     }
     const token = encodeChallenge(v2Payload)
     expect(decodeChallenge(token)).toEqual(v2Payload)
+  })
+
+  it('prevents back-to-back repeats across cycle boundaries and provides a deep Global pool', () => {
+    expect(STARTER_CHALLENGE.tracks.length).toBeGreaterThanOrEqual(400)
+    expect(GLOBAL_PREHYDRATED_TRACKS.length).toBe(STARTER_CHALLENGE.tracks.length)
+    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.pop) !== 0).length).toBeGreaterThanOrEqual(80)
+    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.rock) !== 0).length).toBeGreaterThanOrEqual(80)
+    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.hiphop) !== 0).length).toBeGreaterThanOrEqual(80)
+    expect(GLOBAL_PREHYDRATED_TRACKS.filter((t) => (t.genreMask & GENRE_BITS.edm) !== 0).length).toBeGreaterThanOrEqual(80)
+
+    const smallPool = GLOBAL_PREHYDRATED_TRACKS.slice(0, 3)
+    for (const seed of [1, 7, 42, 999, 20261212]) {
+      let prevId: number | null = null
+      for (let round = 0; round < smallPool.length * 8; round++) {
+        const picked = pickTrackForDateAndRound(smallPool, seed, 'top', '2026-12-12', round)
+        expect(picked).not.toBeNull()
+        expect(picked!.id).not.toBe(prevId)
+        prevId = picked!.id
+      }
+    }
   })
 })

@@ -266,19 +266,23 @@ export async function hydrateCompactTracks(
   for (let i = 0; i < missingIds.length; i += chunkSize) {
     const chunk = missingIds.slice(i, i + chunkSize)
     const url = `https://itunes.apple.com/lookup?id=${chunk.join(',')}`
-    const data = await fetchItunesJson(url)
-    for (const r of data.results ?? []) {
-      const cached = toCachedTrack(r)
-      if (cached) {
-        lookupCache[String(cached.id)] = cached
+    try {
+      const data = await fetchItunesJson(url)
+      for (const r of data.results ?? []) {
+        const cached = toCachedTrack(r)
+        if (cached) {
+          lookupCache[String(cached.id)] = cached
+        }
       }
+    } catch {
+      // Skip transient chunk failure so already-fetched chunks still succeed
     }
     fetched += chunk.length
     onProgress?.(Math.min(fetched, compactTracks.length), compactTracks.length)
   }
 
   if (missingIds.length > 0) {
-    writeJsonCache(LOOKUP_CACHE_KEY, lookupCache, 1000)
+    writeJsonCache(LOOKUP_CACHE_KEY, lookupCache, 2500)
   }
 
   const hydrated: Track[] = []

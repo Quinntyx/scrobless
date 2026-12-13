@@ -43,6 +43,56 @@ const SOURCE_OPTIONS: Array<{
   },
 ]
 
+const GROUP_DRAFT_STORAGE_KEY = 'scrobless:group-draft:v1'
+
+interface StoredGroupDraft {
+  source: GroupSourceKind
+  name: string
+  chips: string[]
+  draft: string
+}
+
+function loadGroupDraft(): StoredGroupDraft | null {
+  try {
+    const raw = window.localStorage.getItem(GROUP_DRAFT_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredGroupDraft>
+    if (!parsed || !Array.isArray(parsed.chips)) return null
+    const validSource =
+      parsed.source === 'statsfm' ||
+      parsed.source === 'listenbrainz' ||
+      parsed.source === 'artists' ||
+      parsed.source === 'lastfm'
+        ? parsed.source
+        : null
+    if (!validSource) return null
+    return {
+      source: validSource,
+      name: typeof parsed.name === 'string' ? parsed.name : '',
+      chips: parsed.chips.filter((c): c is string => typeof c === 'string' && c.trim().length > 0),
+      draft: typeof parsed.draft === 'string' ? parsed.draft : '',
+    }
+  } catch {
+    return null
+  }
+}
+
+function saveGroupDraft(draft: StoredGroupDraft): void {
+  try {
+    window.localStorage.setItem(GROUP_DRAFT_STORAGE_KEY, JSON.stringify(draft))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearGroupDraft(): void {
+  try {
+    window.localStorage.removeItem(GROUP_DRAFT_STORAGE_KEY)
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function ChallengeModal({
   currentChallenge,
   onClose,
@@ -62,12 +112,23 @@ export function ChallengeModal({
     ]
   }, [hasBundledLastfm])
 
-  const [source, setSource] = useState<GroupSourceKind>(hasBundledLastfm ? 'lastfm' : 'statsfm')
-  const [name, setName] = useState('')
-  const [chips, setChips] = useState<string[]>(() =>
-    currentChallenge.users[0]?.startsWith('demo_') ? [] : currentChallenge.users.slice(0, 16),
-  )
-  const [draft, setDraft] = useState('')
+  const initialDraft = useMemo(() => loadGroupDraft(), [])
+
+  const [source, setSource] = useState<GroupSourceKind>(() => {
+    if (initialDraft) {
+      if (initialDraft.source === 'lastfm' && !hasBundledLastfm) return 'statsfm'
+      return initialDraft.source
+    }
+    return hasBundledLastfm ? 'lastfm' : 'statsfm'
+  })
+  const [name, setName] = useState(() => initialDraft?.name ?? '')
+  const [chips, setChips] = useState<string[]>(() => {
+    if (initialDraft && (initialDraft.chips.length > 0 || initialDraft.name || initialDraft.draft)) {
+      return initialDraft.chips
+    }
+    return currentChallenge.users[0]?.startsWith('demo_') ? [] : currentChallenge.users.slice(0, 16)
+  })
+  const [draft, setDraft] = useState(() => initialDraft?.draft ?? '')
 
   const [isBuilding, setIsBuilding] = useState(false)
   const [progress, setProgress] = useState<SimpleProgress | null>(null)
@@ -77,6 +138,16 @@ export function ChallengeModal({
   const [copied, setCopied] = useState(false)
 
   const inputRef = useRef<HTMLInputElement | null>(null)
+
+  // Auto-save form draft so accidental closes or reloads never lose a long list of entries
+  useEffect(() => {
+    if (createdUrl) return
+    if (chips.length > 0 || name.trim().length > 0 || draft.trim().length > 0) {
+      saveGroupDraft({ source, name, chips, draft })
+    } else {
+      clearGroupDraft()
+    }
+  }, [source, name, chips, draft, createdUrl])
 
   // Lock background page scrolling while modal is open so no outer scrollbar shows
   useEffect(() => {
@@ -89,6 +160,8 @@ export function ChallengeModal({
 
   const activeSourceMeta = sources.find((s) => s.kind === source) ?? sources[0]
 
+  const maxEntries = source === 'artists' ? 200 : 16
+
   const addEntries = (rawEntries: string[]) => {
     setChips((prev) => {
       const existingLower = new Set(prev.map((c) => c.toLowerCase()))
@@ -100,7 +173,7 @@ export function ChallengeModal({
         if (existingLower.has(key)) continue
         existingLower.add(key)
         next.push(cleaned)
-        if (next.length >= 16) break
+        if (next.length >= maxEntries) break
       }
       return next
     })
@@ -112,7 +185,7 @@ export function ChallengeModal({
     const existingLower = new Set(chips.map((c) => c.toLowerCase()))
     const merged = chips.slice()
     for (const item of pending) {
-      if (!existingLower.has(item.toLowerCase()) && merged.length < 16) {
+      if (!existingLower.has(item.toLowerCase()) && merged.length < maxEntries) {
         existingLower.add(item.toLowerCase())
         merged.push(item)
       }
@@ -146,6 +219,7 @@ export function ChallengeModal({
         onProgress: setProgress,
       })
       const url = buildMagicUrl(payload)
+      clearGroupDraft()
       setCreatedUrl(url)
       onActivateChallenge(payload, url)
     } catch (err) {
@@ -167,9 +241,19 @@ export function ChallengeModal({
   }
 
   const canSubmit = chips.length > 0 || draft.trim().length > 0
+  const hasUnsavedWork =
+    !createdUrl && (isBuilding || chips.length > 0 || name.trim().length > 0 || draft.trim().length > 0)
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="New group" onClick={onClose}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="New group"
+      onClick={() => {
+        if (!hasUnsavedWork) onClose()
+      }}
+    >
       <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2 className="modal-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -217,7 +301,31 @@ export function ChallengeModal({
           <label className="field-label" htmlFor="group-people-composer">
             <span>{activeSourceMeta.fieldLabel}</span>
             {chips.length > 0 && (
-              <span style={{ color: '#8b9197', fontWeight: 500 }}>{chips.length}</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, color: '#8b9197', fontWeight: 500 }}>
+                <span>{chips.length}</span>
+                {!isBuilding && (
+                  <button
+                    type="button"
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      color: '#8b9197',
+                      fontSize: '0.72rem',
+                      cursor: 'pointer',
+                      textDecoration: 'underline',
+                    }}
+                    onClick={(e) => {
+                      e.preventDefault()
+                      setChips([])
+                      setDraft('')
+                      clearGroupDraft()
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </span>
             )}
           </label>
 

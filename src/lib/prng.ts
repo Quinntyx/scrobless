@@ -121,6 +121,30 @@ export function formatCountdownToMidnight(now: Date = new Date()): string {
 }
 
 /**
+ * Returns the O(1) cycle rotation shift for `cycle` so that the first track of `cycle`
+ * does not repeat the last track of `cycle - 1` (preventing back-to-back repeats across
+ * cycle boundaries). Cycle 0 always uses shift 0.
+ */
+function getCycleBoundaryShift(
+  challengeSeed: number,
+  genre: GenreKey,
+  dateKey: string,
+  cycle: number,
+  length: number,
+  depth = 0,
+): number {
+  if (cycle <= 0 || length < 2 || depth >= 8) return 0
+
+  const prevSeed = getCycleSeed(challengeSeed, genre, dateKey, cycle - 1)
+  const prevShift = getCycleBoundaryShift(challengeSeed, genre, dateKey, cycle - 1, length, depth + 1)
+  const prevLast = feistelPermute((length - 1 + prevShift) % length, length, prevSeed)
+
+  const curSeed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
+  if (feistelPermute(0, length, curSeed) !== prevLast) return 0
+  return 1
+}
+
+/**
  * Picks a deterministic track in O(1) time for a given `(challengeSeed, genre, dateKey, roundIndex)`.
  *
  * - `roundIndex = 0` is the Daily Challenge song for `dateKey`.
@@ -128,7 +152,8 @@ export function formatCountdownToMidnight(now: Date = new Date()): string {
  *
  * Uses a keyed Feistel permutation per cycle so jumping straight to game #500 computes
  * directly from `(dateKey, roundIndex)` without stepping through rounds 0..499 or shuffling
- * the full array, while preventing duplicate tracks within each full cycle.
+ * the full array, while preventing duplicate tracks within each full cycle and avoiding
+ * back-to-back repeats across cycle boundaries.
  */
 export function pickTrackForDateAndRound(
   tracks: readonly Track[],
@@ -150,7 +175,8 @@ export function pickTrackForDateAndRound(
   const offset = safeRound % filtered.length
 
   const seed = getCycleSeed(challengeSeed, genre, dateKey, cycle)
-  const permutedIndex = feistelPermute(offset, filtered.length, seed)
+  const shift = getCycleBoundaryShift(challengeSeed, genre, dateKey, cycle, filtered.length)
+  const permutedIndex = feistelPermute((offset + shift) % filtered.length, filtered.length, seed)
   return filtered[permutedIndex] ?? null
 }
 

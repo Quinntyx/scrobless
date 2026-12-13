@@ -1272,6 +1272,9 @@ button {
 .chip-composer {
   width: 100%;
   min-height: 82px;
+  max-height: 210px;
+  overflow-y: auto;
+  scrollbar-width: none;
   background: #141618;
   border: 1px solid #303436;
   border-radius: 6px;
@@ -1283,6 +1286,10 @@ button {
   gap: 6px;
   cursor: text;
   transition: border-color 140ms ease;
+}
+
+.chip-composer::-webkit-scrollbar {
+  display: none;
 }
 
 .chip-composer:focus-within {
