@@ -14,6 +14,7 @@ import {
 
 interface ChallengeModalProps {
   currentChallenge: ChallengePayload
+  activeLiveConfig?: LiveLobbyConfig
   onClose: () => void
   onActivateChallenge: (payload: ChallengePayload, magicUrl: string, liveConfig: LiveLobbyConfig) => void
 }
@@ -96,6 +97,7 @@ function clearGroupDraft(): void {
 
 export function ChallengeModal({
   currentChallenge,
+  activeLiveConfig,
   onClose,
   onActivateChallenge,
 }: ChallengeModalProps) {
@@ -114,12 +116,27 @@ export function ChallengeModal({
   }, [hasBundledLastfm])
 
   const initialDraft = useMemo(() => loadGroupDraft(), [])
+  const isGlobalActive = currentChallenge.users[0]?.startsWith('demo_') ?? true
+
+  // Match the active lobby's source when pre-filling from it so artist names never land in the stats.fm tab
+  const inferredActiveSource: GroupSourceKind | null = useMemo(() => {
+    if (isGlobalActive) return null
+    if (activeLiveConfig?.source) {
+      if (activeLiveConfig.source === 'lastfm' && !hasBundledLastfm) return 'statsfm'
+      return activeLiveConfig.source
+    }
+    if (currentChallenge.period === 'overall' || currentChallenge.users.some((u) => /\s/.test(u))) {
+      return 'artists'
+    }
+    return null
+  }, [isGlobalActive, activeLiveConfig, hasBundledLastfm, currentChallenge])
 
   const [source, setSource] = useState<GroupSourceKind>(() => {
     if (initialDraft) {
       if (initialDraft.source === 'lastfm' && !hasBundledLastfm) return 'statsfm'
       return initialDraft.source
     }
+    if (inferredActiveSource) return inferredActiveSource
     return hasBundledLastfm ? 'lastfm' : 'statsfm'
   })
   const [name, setName] = useState(() => initialDraft?.name ?? '')
@@ -127,7 +144,9 @@ export function ChallengeModal({
     if (initialDraft && (initialDraft.chips.length > 0 || initialDraft.name || initialDraft.draft)) {
       return initialDraft.chips
     }
-    return currentChallenge.users[0]?.startsWith('demo_') ? [] : currentChallenge.users.slice(0, 16)
+    if (isGlobalActive) return []
+    const seedUsers = activeLiveConfig?.users?.length ? activeLiveConfig.users : currentChallenge.users
+    return inferredActiveSource === 'artists' ? seedUsers.slice(0, 200) : seedUsers.slice(0, 16)
   })
   const [draft, setDraft] = useState(() => initialDraft?.draft ?? '')
 
@@ -260,6 +279,8 @@ export function ChallengeModal({
   }
 
   const canSubmit = chips.length > 0 || draft.trim().length > 0
+  const looksLikeArtistNames =
+    source !== 'artists' && (chips.some((c) => /\s/.test(c)) || /\s/.test(draft.trim()))
   const hasUnsavedWork =
     !createdUrl && (isBuilding || chips.length > 0 || name.trim().length > 0 || draft.trim().length > 0)
 
@@ -403,6 +424,46 @@ export function ChallengeModal({
           </div>
         </div>
 
+        {looksLikeArtistNames && !error && !isBuilding && (
+          <div
+            style={{
+              background: 'rgba(202, 138, 4, 0.14)',
+              border: '1px solid rgba(202, 138, 4, 0.4)',
+              color: '#fde68a',
+              padding: '8px 12px',
+              borderRadius: 6,
+              fontSize: '0.78rem',
+              marginBottom: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <span>These look like artist names rather than usernames.</span>
+            <button
+              type="button"
+              style={{
+                background: 'rgba(255,255,255,0.1)',
+                border: '1px solid rgba(255,255,255,0.2)',
+                color: '#ffffff',
+                borderRadius: 4,
+                padding: '4px 8px',
+                fontSize: '0.74rem',
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              onClick={() => {
+                setSource('artists')
+                setError(null)
+              }}
+            >
+              Use Artists
+            </button>
+          </div>
+        )}
+
         {error && (
           <div
             style={{
@@ -413,9 +474,34 @@ export function ChallengeModal({
               borderRadius: 6,
               fontSize: '0.8rem',
               marginBottom: 12,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
             }}
           >
-            {error}
+            <span>{error}</span>
+            {source !== 'artists' && (
+              <button
+                type="button"
+                style={{
+                  alignSelf: 'flex-start',
+                  background: 'rgba(255,255,255,0.1)',
+                  border: '1px solid rgba(255,255,255,0.2)',
+                  color: '#ffffff',
+                  borderRadius: 4,
+                  padding: '4px 9px',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                }}
+                onClick={() => {
+                  setSource('artists')
+                  setError(null)
+                }}
+              >
+                Switch to Artists tab
+              </button>
+            )}
           </div>
         )}
 

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { ArrowRightLeft, BarChart3, Calendar, Check, Copy, Globe, HelpCircle, Infinity as InfinityIcon, Plus, Trash2, Users, X } from 'lucide-react'
+import { ArrowRightLeft, BarChart3, Calendar, Check, Copy, Globe, HelpCircle, Infinity as InfinityIcon, Plus, RefreshCw, Trash2, Users, X } from 'lucide-react'
 import type { GameMode, JoinedLobby } from '../types'
 
 interface MenuDrawerProps {
@@ -15,6 +15,7 @@ interface MenuDrawerProps {
   onCopySyncLink: () => void
   onOpenHelp: () => void
   onCopyLobbyLink: (lobby: JoinedLobby) => void
+  onRefreshLobby: (lobby: JoinedLobby) => void
   onSelectLobby: (lobby: JoinedLobby) => void
   onRemoveLobby: (lobbyId: string) => void
   onLoadStarterMix: () => void
@@ -33,6 +34,7 @@ export function MenuDrawer({
   onCopySyncLink,
   onOpenHelp,
   onCopyLobbyLink,
+  onRefreshLobby,
   onSelectLobby,
   onRemoveLobby,
   onLoadStarterMix,
@@ -151,6 +153,20 @@ export function MenuDrawer({
                   </button>
 
                   <div className="drawer-group-actions">
+                    {item.liveConfig && (
+                      <button
+                        type="button"
+                        className="drawer-icon-action"
+                        title={`Refresh songs for ${item.name}`}
+                        aria-label={`Refresh songs for ${item.name}`}
+                        onClick={() => {
+                          onClose()
+                          onRefreshLobby(item)
+                        }}
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="drawer-icon-action"

@@ -761,6 +761,31 @@ export function App() {
     }
   }, [mode, handleAdvanceEndless, handleAdvanceDaily])
 
+  const handleRefreshLobby = useCallback(
+    (lobby: JoinedLobby) => {
+      if (!lobby.liveConfig) return
+      const config = lobby.liveConfig
+      // Remove stale cached track list so the rebuilt pool replaces it cleanly without duplicates
+      const pruned = removeJoinedLobby(lobby.id)
+      setJoinedLobbies(pruned)
+      setPendingLiveLobby(config)
+      setIsStarterMix(false)
+      setSelectedDateKey(todayKey)
+      const source = config.source ?? 'lastfm'
+      if (source !== 'lastfm') {
+        void resolveLiveLobby(config)
+      } else {
+        const key = config.apiKey || loadStoredLastfmApiKey() || getBundledLastfmApiKey()
+        if (key) {
+          void resolveLiveLobby(config, key)
+        } else {
+          setLoadingTracks(false)
+        }
+      }
+    },
+    [todayKey, resolveLiveLobby],
+  )
+
   const currentMagicUrl = useMemo(() => {
     const rootUrl = `${window.location.origin}/`
     if (pendingLiveLobby) return buildLiveLobbyUrl(pendingLiveLobby, rootUrl)
@@ -1234,6 +1259,9 @@ export function App() {
       {challengeModalOpen && (
         <ChallengeModal
           currentChallenge={challenge}
+          activeLiveConfig={
+            activeLobbyId ? joinedLobbies.find((l) => l.id === activeLobbyId)?.liveConfig : undefined
+          }
           onClose={() => setChallengeModalOpen(false)}
           onActivateChallenge={handleActivateChallenge}
         />
@@ -1291,6 +1319,7 @@ export function App() {
             showToast('Could not access clipboard.')
           })
         }}
+        onRefreshLobby={handleRefreshLobby}
         onSelectLobby={activateSavedLobby}
         onRemoveLobby={handleRemoveLobby}
         onLoadStarterMix={() => {
