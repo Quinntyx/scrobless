@@ -11,7 +11,7 @@ import {
   getLastCompletedWeekCutoffTs,
 } from './magicLink'
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
-import { parsePeopleInput, verifyHydratedTrackMatch } from './sources'
+import { parsePeopleInput, pickBestStatsFmArtistCandidate, verifyHydratedTrackMatch } from './sources'
 import { scoreItunesCandidate } from './itunes'
 import { computePersonalStats } from './stats'
 import {
@@ -480,5 +480,36 @@ describe('dynamic statistical category generation & v2 magic links', () => {
         'Take Me Back (MYRNE Remix)',
       ),
     ).toBeLessThan(0)
+  })
+
+  it('disambiguates homonym artists like EDM RIOT vs 1980s metal Riot using group genre context', () => {
+    const riotCandidates = [
+      {
+        id: 16536,
+        name: 'Riot',
+        followers: 118412,
+        genres: ['speed metal', 'heavy metal', 'power metal', 'metal', 'rock', 'glam metal', 'dubstep'],
+      },
+      { id: 16488884, name: 'RIOT', followers: 0, genres: ['dance'] },
+      { id: 54363, name: 'RIOT', followers: 111067, genres: ['dubstep', 'deathstep', 'riddim', 'dance'] },
+    ]
+
+    const edmGroupGenres = new Map([
+      ['dubstep', 25],
+      ['edm', 40],
+      ['dance', 35],
+      ['riddim', 10],
+      ['future bass', 20],
+    ])
+    expect(pickBestStatsFmArtistCandidate('RIOT', riotCandidates, edmGroupGenres)?.id).toBe(54363)
+
+    const metalGroupGenres = new Map([
+      ['heavy metal', 20],
+      ['speed metal', 15],
+      ['power metal', 15],
+      ['metal', 30],
+      ['rock', 25],
+    ])
+    expect(pickBestStatsFmArtistCandidate('Riot', riotCandidates, metalGroupGenres)?.id).toBe(16536)
   })
 })

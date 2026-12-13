@@ -470,14 +470,16 @@ export async function buildListenBrainzGroup(options: {
   })
 }
 
+export interface StatsFmArtistCandidate {
+  id?: number
+  name?: string
+  followers?: number
+  genres?: string[]
+}
+
 interface StatsFmArtistSearchResult {
   items?: {
-    artists?: Array<{
-      id?: number
-      name?: string
-      followers?: number
-      genres?: string[]
-    }>
+    artists?: StatsFmArtistCandidate[]
   }
 }
 
@@ -508,37 +510,94 @@ function isArtistSpamTrack(title: string): boolean {
   return ARTIST_SPAM_TERMS.some((term) => low.includes(term))
 }
 
-async function fetchArtistAppleIdsFromStatsFm(
+/**
+ * Selects the best stats.fm artist candidate for `artistName`, disambiguating homonyms
+ * (such as EDM duo "RIOT" vs 1980s metal band "Riot") using exact casing, follower count,
+ * and genre overlap with the rest of the group.
+ */
+export function pickBestStatsFmArtistCandidate(
   artistName: string,
-  perArtist: number,
-): Promise<{ tracks: Array<{ id: number; title: string }>; genres: string[] }> {
+  candidates: readonly StatsFmArtistCandidate[],
+  groupGenreWeights: ReadonlyMap<string, number>,
+): StatsFmArtistCandidate | null {
+  const targetNorm = normalizeArtistToken(artistName)
+  const trimmedInput = artistName.trim()
+  const hasDistinctCasing = /[A-Z]/.test(trimmedInput.slice(1))
+
+  const eligible = candidates.filter((a) => {
+    if (!a.id || !a.name) return false
+    const normCand = normalizeArtistToken(a.name)
+    return (
+      normCand === targetNorm ||
+      (targetNorm.length >= 4 && (normCand.includes(targetNorm) || targetNorm.includes(normCand)))
+    )
+  })
+  if (eligible.length === 0) return null
+
+  const maxGenreWeight = Math.max(1, ...Array.from(groupGenreWeights.values(), (v) => v))
+
+  let best: StatsFmArtistCandidate | null = null
+  let bestScore = -Infinity
+
+  for (const cand of eligible) {
+    const candName = (cand.name ?? '').trim()
+    const isExactNorm = normalizeArtistToken(candName) === targetNorm
+    let score = isExactNorm ? 100 : 40
+
+    // Exact casing bonus when user typed distinctive casing (e.g. "RIOT", "WRLD", "ODESZA")
+    if (candName === trimmedInput) {
+      score += hasDistinctCasing ? 28 : 8
+    }
+
+    // Follower credibility so 0-follower stubs never beat established artists
+    const followers = Math.max(0, cand.followers ?? 0)
+    score += Math.log10(followers + 1) * 12
+
+    // Group genre affinity: fraction of this candidate's genres that align with the group's peers
+    const genres = cand.genres ?? []
+    if (groupGenreWeights.size > 0 && genres.length > 0) {
+      let weightedMatches = 0
+      for (const g of genres) {
+        const w = groupGenreWeights.get(g.toLowerCase()) ?? 0
+        if (w > 0) {
+          weightedMatches += 0.5 + 0.5 * (w / maxGenreWeight)
+        }
+      }
+      const affinityRatio = Math.min(1, weightedMatches / genres.length)
+      score += affinityRatio * 65
+    }
+
+    if (score > bestScore) {
+      bestScore = score
+      best = cand
+    }
+  }
+
+  return best
+}
+
+async function searchStatsFmArtistCandidates(artistName: string): Promise<StatsFmArtistCandidate[]> {
   try {
     const searchRes = await fetch(
-      `https://api.stats.fm/api/v1/search/elastic?query=${encodeURIComponent(artistName)}&type=artist&limit=4`,
+      `https://api.stats.fm/api/v1/search/elastic?query=${encodeURIComponent(artistName)}&type=artist&limit=10`,
     )
-    if (!searchRes.ok) return { tracks: [], genres: [] }
+    if (!searchRes.ok) return []
     const searchData = (await searchRes.json()) as StatsFmArtistSearchResult
-    const candidates = searchData.items?.artists ?? []
-    if (candidates.length === 0) return { tracks: [], genres: [] }
+    return searchData.items?.artists ?? []
+  } catch {
+    return []
+  }
+}
 
-    const targetNorm = normalizeArtistToken(artistName)
-    const matched =
-      candidates.find((a) => a.name && normalizeArtistToken(a.name) === targetNorm) ??
-      candidates
-        .slice()
-        .sort((a, b) => (b.followers ?? 0) - (a.followers ?? 0))
-        .find(
-          (a) =>
-            a.name &&
-            (normalizeArtistToken(a.name).includes(targetNorm) ||
-              targetNorm.includes(normalizeArtistToken(a.name))),
-        )
-    if (!matched?.id) return { tracks: [], genres: [] }
-
+async function fetchStatsFmTracksForArtistId(
+  artistId: number,
+  perArtist: number,
+): Promise<Array<{ id: number; title: string }>> {
+  try {
     const tracksRes = await fetch(
-      `https://api.stats.fm/api/v1/artists/${matched.id}/tracks?limit=100`,
+      `https://api.stats.fm/api/v1/artists/${artistId}/tracks?limit=100`,
     )
-    if (!tracksRes.ok) return { tracks: [], genres: matched.genres ?? [] }
+    if (!tracksRes.ok) return []
     const tracksData = (await tracksRes.json()) as { items?: StatsFmArtistTrack[] }
     const items = (tracksData.items ?? [])
       .filter(
@@ -563,9 +622,9 @@ async function fetchArtistAppleIdsFromStatsFm(
         if (tracks.length >= perArtist + 3) break
       }
     }
-    return { tracks, genres: matched.genres ?? [] }
+    return tracks
   } catch {
-    return { tracks: [], genres: [] }
+    return []
   }
 }
 
@@ -588,40 +647,82 @@ export async function buildArtistsGroup(options: {
             ? 5
             : 4
 
-  // Stage 1: Resolve artists via stats.fm in concurrent batches (avoids iTunes 20/min search rate limits)
+  const CONCURRENCY = 6
+
+  // Stage 1a: Search candidate matches for all artists to build a group-wide genre profile
+  const candidateLists: StatsFmArtistCandidate[][] = new Array(artists.length)
+  for (let i = 0; i < artists.length; i += CONCURRENCY) {
+    const batch = artists.slice(i, i + CONCURRENCY)
+    onProgress?.({
+      message: `Finding artists (${Math.min(i + batch.length, artists.length)}/${artists.length})...`,
+      pct: Math.round(((i + batch.length * 0.5) / Math.max(1, artists.length)) * 28),
+    })
+    const results = await Promise.all(batch.map((artist) => searchStatsFmArtistCandidates(artist)))
+    for (let j = 0; j < batch.length; j++) {
+      candidateLists[i + j] = results[j]
+    }
+  }
+
+  // Tally dominant genre tags from unambiguous artists (only 1 established exact-name match)
+  const groupGenreWeights = new Map<string, number>()
+  for (let i = 0; i < artists.length; i++) {
+    const targetNorm = normalizeArtistToken(artists[i])
+    const exactEstablished = candidateLists[i].filter(
+      (a) => a.id && a.name && normalizeArtistToken(a.name) === targetNorm && (a.followers ?? 0) >= 1000,
+    )
+    if (exactEstablished.length === 1) {
+      for (const g of exactEstablished[0].genres ?? []) {
+        const key = g.toLowerCase()
+        groupGenreWeights.set(key, (groupGenreWeights.get(key) ?? 0) + 1)
+      }
+    }
+  }
+
+  // Stage 1b: Pick the best candidate per artist using group genre affinity, then fetch top tracks
+  const matchedArtists = artists.map((artist, i) =>
+    pickBestStatsFmArtistCandidate(artist, candidateLists[i], groupGenreWeights),
+  )
+
   const directCandidates = new Map<
     number,
     { expectedArtist: string; expectedTitle: string; tags: string[] }
   >()
   const missedArtists: Array<{ name: string; index: number }> = []
-  const CONCURRENCY = 6
 
   for (let i = 0; i < artists.length; i += CONCURRENCY) {
-    const batch = artists.slice(i, i + CONCURRENCY)
+    const batchIndices = Array.from(
+      { length: Math.min(CONCURRENCY, artists.length - i) },
+      (_, j) => i + j,
+    )
     onProgress?.({
-      message: `Finding top songs (${Math.min(i + batch.length, artists.length)}/${artists.length} artists)...`,
-      pct: Math.round(((i + batch.length * 0.5) / Math.max(1, artists.length)) * 62),
+      message: `Finding top songs (${Math.min(i + batchIndices.length, artists.length)}/${artists.length} artists)...`,
+      pct: 28 + Math.round(((i + batchIndices.length * 0.5) / Math.max(1, artists.length)) * 34),
     })
 
-    const results = await Promise.all(
-      batch.map((artist) => fetchArtistAppleIdsFromStatsFm(artist, perArtist)),
+    const trackLists = await Promise.all(
+      batchIndices.map((idx) => {
+        const matched = matchedArtists[idx]
+        if (!matched?.id) return Promise.resolve([])
+        return fetchStatsFmTracksForArtistId(matched.id, perArtist)
+      }),
     )
 
-    for (let j = 0; j < batch.length; j++) {
-      const artistIdx = i + j
-      const artistName = batch[j]
-      const res = results[j]
-      if (res.tracks.length === 0) {
+    for (let j = 0; j < batchIndices.length; j++) {
+      const artistIdx = batchIndices[j]
+      const artistName = artists[artistIdx]
+      const matched = matchedArtists[artistIdx]
+      const tracks = trackLists[j]
+      if (tracks.length === 0) {
         missedArtists.push({ name: artistName, index: artistIdx })
         continue
       }
-      for (const item of res.tracks) {
+      for (const item of tracks) {
         if (directCandidates.size >= maxTotalTracks + 160) break
         if (!directCandidates.has(item.id)) {
           directCandidates.set(item.id, {
             expectedArtist: artistName,
             expectedTitle: item.title,
-            tags: res.genres,
+            tags: matched?.genres ?? [],
           })
         }
       }
