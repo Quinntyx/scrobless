@@ -37,11 +37,15 @@ import {
   pickTrackForDateAndRound,
 } from './lib/prng'
 import {
+  exportUserDataToken,
+  hasTransferableUserData,
+  importUserDataToken,
   loadActiveLobbyId,
   loadDailyProgress,
   loadEndlessProgress,
   loadJoinedLobbies,
   loadStoredLastfmApiKey,
+  migrateLegacyGlobalProgress,
   removeJoinedLobby,
   saveActiveLobbyId,
   saveDailyRound,
@@ -276,8 +280,26 @@ export function App() {
    * so players never need to keep track of magic links after joining once.
    */
   const handleIncomingHashOrRestore = useCallback(() => {
-    const parsed = parseChallengeHash(window.location.hash)
+    migrateLegacyGlobalProgress()
+
+    const rawHash = window.location.hash || ''
     const baseUrl = `${window.location.pathname}${window.location.search}`
+
+    // Handle cross-domain / cross-device data transfer links (#import=<token>)
+    if (rawHash.startsWith('#import=')) {
+      const token = rawHash.slice('#import='.length)
+      try {
+        importUserDataToken(token)
+        window.history.replaceState(null, '', baseUrl)
+        showToast('Restored your groups & stats!')
+      } catch {
+        window.history.replaceState(null, '', baseUrl)
+        setLoadError('That transfer link looks corrupted or incomplete.')
+      }
+      // Fall through to restore active lobby & reload progress from localStorage
+    }
+
+    const parsed = parseChallengeHash(window.location.hash)
 
     if (parsed?.kind === 'frozen') {
       try {
@@ -369,6 +391,10 @@ export function App() {
     setPendingLiveLobby(null)
     setChallenge(STARTER_CHALLENGE)
     setIsStarterMix(true)
+    setDailyProgress(loadDailyProgress(getChallengeFingerprint(STARTER_CHALLENGE)))
+    const restoredEndless = loadEndlessProgress(getChallengeFingerprint(STARTER_CHALLENGE), 'top', todayKey)
+    setEndlessProgress(restoredEndless)
+    setSelectedEndlessRound(restoredEndless.currentRound)
   }, [todayKey, resolveLiveLobby, activateSavedLobby, showToast])
 
   useEffect(() => {
@@ -844,8 +870,44 @@ export function App() {
     return `Skip (+${delta}s)`
   }, [currentRoundState.guesses.length])
 
+  const isLegacyPagesHost =
+    typeof window !== 'undefined' && window.location.hostname === 'scrobless.pages.dev'
+
+  const handleMoveToCustomDomain = () => {
+    if (hasTransferableUserData()) {
+      const token = exportUserDataToken()
+      window.location.href = `https://scrobless.quinntyx.dev/#import=${token}`
+    } else {
+      window.location.href = 'https://scrobless.quinntyx.dev/'
+    }
+  }
+
+  const handleCopySyncLink = async () => {
+    const token = exportUserDataToken()
+    const url = `${window.location.origin}/#import=${token}`
+    try {
+      await navigator.clipboard.writeText(url)
+      showToast('Sync link copied! Open it on another browser or device to transfer your data.')
+    } catch {
+      showToast('Could not copy sync link to clipboard.')
+    }
+  }
+
   return (
     <div className="app-shell">
+      {isLegacyPagesHost && (
+        <div className="migration-banner">
+          <span>Scrobless moved to scrobless.quinntyx.dev</span>
+          <button
+            type="button"
+            className="migration-banner-btn"
+            onClick={handleMoveToCustomDomain}
+          >
+            {hasTransferableUserData() ? 'Move My Data →' : 'Open New Site →'}
+          </button>
+        </div>
+      )}
+
       <Header
         isStarterMix={isStarterMix}
         onOpenMenu={() => setMenuOpen(true)}
@@ -1132,6 +1194,7 @@ export function App() {
         onSelectMode={(nextMode) => setMode(nextMode)}
         onOpenChallengeModal={() => setChallengeModalOpen(true)}
         onOpenStats={() => setStatsOpen(true)}
+        onCopySyncLink={() => void handleCopySyncLink()}
         onOpenHelp={() => setHelpOpen(true)}
         onCopyLobbyLink={(lobby) => {
           const url = `${window.location.origin}/${lobby.joinHash}`

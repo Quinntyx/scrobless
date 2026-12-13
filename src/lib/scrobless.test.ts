@@ -13,7 +13,15 @@ import {
 import { feistelPermute, pickTrackForDateAndRound } from './prng'
 import { parsePeopleInput } from './sources'
 import { computePersonalStats } from './stats'
-import { saveDailyRound, saveEndlessProgress } from './storage'
+import {
+  exportUserDataToken,
+  importUserDataToken,
+  loadJoinedLobbies,
+  migrateLegacyGlobalProgress,
+  saveDailyRound,
+  saveEndlessProgress,
+  upsertJoinedLobby,
+} from './storage'
 import { GLOBAL_PREHYDRATED_TRACKS, STARTER_CHALLENGE } from '../data/starterChallenge'
 import type { ChallengePayload, Track } from '../types'
 
@@ -372,5 +380,70 @@ describe('dynamic statistical category generation & v2 magic links', () => {
         prevId = picked!.id
       }
     }
+  })
+
+  it('migrates legacy Global fingerprints to ch_global and round-trips cross-domain #import transfer tokens', () => {
+    window.localStorage.clear()
+    // Seed legacy 39-track Global progress under ch_1v9cf5y
+    saveDailyRound('ch_1v9cf5y', 'top', '2026-12-11', {
+      guesses: [{ status: 'green', label: 'Dreams - Fleetwood Mac' }],
+      outcome: 'won',
+      targetTrackId: 202272624,
+    })
+    saveEndlessProgress('ch_1v9cf5y', 'top', '2026-12-12', {
+      currentRound: 41,
+      streak: 5,
+      bestStreak: 9,
+      rounds: {
+        1: {
+          guesses: [{ status: 'green', label: 'Song A - Artist' }],
+          outcome: 'won',
+          targetTrackId: 1,
+        },
+      },
+    })
+    upsertJoinedLobby({
+      id: 'ch_custom1',
+      kind: 'frozen',
+      name: 'Taylor Swift',
+      users: ['Taylor Swift'],
+      trackCount: 12,
+      joinHash: '#c=abc',
+      joinedAt: 1000,
+      lastPlayedAt: 2000,
+    })
+
+    // Exporting migrates legacy Global progress and packs everything compactly
+    const token = exportUserDataToken()
+    expect(token.length).toBeGreaterThan(20)
+
+    // Simulate opening scrobless.quinntyx.dev with clean storage (plus a newly joined lobby)
+    window.localStorage.clear()
+    upsertJoinedLobby({
+      id: 'ch_actualedm',
+      kind: 'frozen',
+      name: 'Actual EDM',
+      users: ['DROELOE'],
+      trackCount: 337,
+      joinHash: '#c=xyz',
+      joinedAt: 3000,
+      lastPlayedAt: 3000,
+    })
+
+    const res = importUserDataToken(token)
+    expect(res.lobbiesAdded).toBe(1)
+    expect(res.gamesRestored).toBe(2)
+
+    // Both the existing lobby on the new domain AND the transferred lobby coexist
+    const names = loadJoinedLobbies().map((l) => l.name)
+    expect(names).toContain('Actual EDM')
+    expect(names).toContain('Taylor Swift')
+
+    // Legacy Global progress now lives under stable ch_global and shows up in Global stats
+    migrateLegacyGlobalProgress()
+    const globalStats = computePersonalStats('ch_global')
+    expect(globalStats.played).toBe(2)
+    expect(globalStats.won).toBe(2)
+    expect(globalStats.bestStreak).toBe(9)
   })
 })

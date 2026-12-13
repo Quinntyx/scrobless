@@ -307,7 +307,13 @@ export function parseChallengeHash(hash: string): ParsedHash {
 /**
  * Stable short fingerprint identifying a challenge configuration for persistent browser storage.
  */
+export const GLOBAL_CHALLENGE_FINGERPRINT = 'ch_global'
+
 export function getChallengeFingerprint(payload: ChallengePayload): string {
+  // Keep Global's fingerprint permanently stable across catalog expansions
+  if (payload.users[0] === 'demo_pop' && payload.seed === 20261212) {
+    return GLOBAL_CHALLENGE_FINGERPRINT
+  }
   const sortedIds = payload.tracks
     .map((t) => `${t.id}:${t.genreMask}`)
     .sort()

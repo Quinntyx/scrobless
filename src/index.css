@@ -65,6 +65,39 @@ button {
   padding: 16px 20px 44px;
 }
 
+.migration-banner {
+  width: 100%;
+  max-width: 520px;
+  margin-bottom: 14px;
+  background: #1d2226;
+  border: 1px solid #2e3439;
+  border-radius: 9px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.78rem;
+  color: #cfd5db;
+  flex-wrap: wrap;
+}
+
+.migration-banner-btn {
+  padding: 5px 11px;
+  border-radius: 6px;
+  border: none;
+  background: var(--bar-green);
+  color: #ffffff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 120ms ease;
+}
+
+.migration-banner-btn:hover {
+  filter: brightness(1.08);
+}
+
 /* Header matching Songless layout */
 .top-header {
   width: 100%;
