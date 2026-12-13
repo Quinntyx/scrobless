@@ -977,9 +977,7 @@ export function App() {
           dateKey={activeDateKey}
           endlessRound={selectedEndlessRound}
           challengeName={challenge.name}
-          challengeFingerprint={fingerprint}
           isPlayingFull={audio.isPlaying}
-          currentTime={audio.currentTime}
           copied={copiedShare}
           onToggleFullPreview={() => audio.toggle(30)}
           onShare={() => void handleShareResult()}

@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect } from 'react'
 import { ArrowRight, Check, Copy, ExternalLink, Pause, Play, X } from 'lucide-react'
 import type { GameMode, GenreKey, RoundState, Track } from '../types'
 import { GENRE_TABS } from '../lib/genres'
-import { computePersonalStats } from '../lib/stats'
-import { GuessDistributionCard } from './GuessDistributionCard'
 
 interface ResultsModalProps {
   track: Track
@@ -13,9 +11,7 @@ interface ResultsModalProps {
   dateKey: string
   endlessRound: number
   challengeName: string
-  challengeFingerprint: string
   isPlayingFull: boolean
-  currentTime: number
   copied: boolean
   onToggleFullPreview: () => void
   onShare: () => void
@@ -31,7 +27,6 @@ export function ResultsModal({
   dateKey,
   endlessRound,
   challengeName,
-  challengeFingerprint,
   isPlayingFull,
   copied,
   onToggleFullPreview,
@@ -39,7 +34,6 @@ export function ResultsModal({
   onNextEndless,
   onClose,
 }: ResultsModalProps) {
-  const [scope, setScope] = useState<'group' | 'all'>('group')
   const won = roundState.outcome === 'won'
   const genreLabel = GENRE_TABS.find((t) => t.key === genre)?.label ?? 'Top Hits'
 
@@ -55,17 +49,6 @@ export function ResultsModal({
       window.removeEventListener('keydown', onKey)
     }
   }, [onClose])
-
-  const groupStats = useMemo(
-    () => computePersonalStats(challengeFingerprint),
-    [challengeFingerprint],
-  )
-  const allStats = useMemo(() => computePersonalStats(), [])
-  const activeStats = scope === 'group' ? groupStats : allStats
-
-  const solvedTries = won
-    ? (Math.max(1, Math.min(5, roundState.guesses.length)) as 1 | 2 | 3 | 4 | 5)
-    : 'X'
 
   const showListeners =
     track.listeners.length > 0 &&
@@ -112,7 +95,7 @@ export function ResultsModal({
         </div>
 
         {(showListeners || track.trackViewUrl) && (
-          <div className="tag-row" style={{ marginBottom: 14 }}>
+          <div className="tag-row" style={{ marginBottom: 16 }}>
             {showListeners &&
               track.listeners.map((u) => (
                 <span key={u} className="tag-chip accent">
@@ -132,39 +115,6 @@ export function ResultsModal({
             )}
           </div>
         )}
-
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-          <div className="results-scope-pills" style={{ marginBottom: 0 }} role="tablist" aria-label="Stats scope">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'group'}
-              className={`results-scope-pill${scope === 'group' ? ' active' : ''}`}
-              onClick={() => setScope('group')}
-            >
-              This Group
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'all'}
-              className={`results-scope-pill${scope === 'all' ? ' active' : ''}`}
-              onClick={() => setScope('all')}
-            >
-              All Groups
-            </button>
-          </div>
-          <span style={{ fontSize: '0.76rem', color: '#9ba2a8', fontWeight: 600 }}>
-            Avg {activeStats.averageGuesses !== null ? activeStats.averageGuesses.toFixed(1) : '—'} ·{' '}
-            {activeStats.winRate}%
-          </span>
-        </div>
-
-        <GuessDistributionCard
-          stats={activeStats}
-          scopeLabel={scope === 'group' ? challengeName : 'All Groups'}
-          highlightBucket={solvedTries}
-        />
 
         <div style={{ display: 'flex', gap: 8 }}>
           <button
