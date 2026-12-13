@@ -275,4 +275,47 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     expect(screen.getByLabelText('Answer reveal')).toHaveTextContent('Die With A Smile')
     expect(screen.getByLabelText('Answer reveal')).toHaveTextContent('Lady Gaga & Bruno Mars')
   })
+
+  it('returns to the unresolved active endless round when clicking Next from an earlier round', async () => {
+    const lobby: ChallengePayload = {
+      version: 1,
+      name: 'Endless Next Test',
+      seed: 555,
+      period: 'weeks12',
+      cutoffTs: 1796601600,
+      users: ['alice'],
+      tracks: [
+        { id: 576670459, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+        { id: 1050204626, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+        { id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+      ],
+    }
+    window.history.replaceState(null, '', `/#c=${encodeChallenge(lobby)}`)
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Unlimited Mode/i })).toBeInTheDocument()
+    })
+
+    // Enter Unlimited mode, finish round #1 (give up), advance to #2, skip once on #2
+    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    for (let i = 0; i < 4; i++) {
+      fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: /^Give Up$/i }))
+
+    // Click Next in Results modal -> goes to round #2
+    fireEvent.click(screen.getAllByRole('button', { name: /^Next$/i })[0])
+    expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
+
+    // Skip once on #2 (leaving #2 unresolved), then click back to #1
+    fireEvent.click(screen.getByRole('button', { name: /Skip/i }))
+    expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('Endless Round #1'))
+    expect(screen.getByTitle('Endless Round #1')).toHaveClass('selected')
+
+    // Clicking Next from #1 should return to unresolved #2 (NOT skip to #3)
+    fireEvent.click(screen.getByRole('button', { name: /^Next$/i }))
+    expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
+    expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+  })
 })

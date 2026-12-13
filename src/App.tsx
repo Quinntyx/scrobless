@@ -597,14 +597,32 @@ export function App() {
   }
 
   const handleAdvanceEndless = () => {
-    const nextRoundNum = Math.max(endlessProgress.currentRound, selectedEndlessRound) + 1
+    const currentFrontier = endlessProgress.currentRound
+    const frontierState = endlessProgress.rounds[currentFrontier]
+    const frontierUnresolved = !frontierState || frontierState.outcome === 'playing'
+
+    if (selectedEndlessRound < currentFrontier && frontierUnresolved) {
+      setSelectedEndlessRound(currentFrontier)
+      setResultsModalOpen(false)
+      return
+    }
+
+    let targetRound = selectedEndlessRound + 1
+    while (
+      targetRound <= currentFrontier &&
+      endlessProgress.rounds[targetRound] &&
+      endlessProgress.rounds[targetRound].outcome !== 'playing'
+    ) {
+      targetRound += 1
+    }
+
     const updated: EndlessProgressEntry = {
       ...endlessProgress,
-      currentRound: nextRoundNum,
+      currentRound: Math.max(currentFrontier, targetRound),
     }
     saveEndlessProgress(fingerprint, genre, todayKey, updated)
     setEndlessProgress(updated)
-    setSelectedEndlessRound(nextRoundNum)
+    setSelectedEndlessRound(targetRound)
     setResultsModalOpen(false)
   }
 
