@@ -890,6 +890,7 @@ export function App() {
 
                 <GuessInput
                   catalog={activeGenreTracks}
+                  allowGlobalSearch={isStarterMix}
                   selected={selectedCandidate}
                   disabled={false}
                   nextSkipLabel={nextSkipLabel}

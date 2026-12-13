@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import App from './App'
 import { encodeChallenge } from './lib/magicLink'
 import { GENRE_BITS } from './lib/genres'
-import { feistelPermute, getCycleSeed, getLocalDateKey } from './lib/prng'
+import { feistelPermute, getCycleSeed, getLocalDateKey, offsetDateKey } from './lib/prng'
 import type { ChallengePayload } from './types'
 
 const MOCK_TRACKS = [
@@ -54,6 +54,26 @@ describe('Scrobless UI & Lobby Join Flow', () => {
           } as Response
         }
         if (url.includes('itunes.apple.com/search')) {
+          if (url.toLowerCase().includes('uncharted')) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                resultCount: 1,
+                results: [
+                  {
+                    trackId: 390814925,
+                    trackName: 'Uncharted',
+                    artistName: 'Sara Bareilles',
+                    collectionName: 'Kaleidoscope Heart',
+                    artworkUrl100: 'https://example.com/uncharted.jpg',
+                    previewUrl: 'https://example.com/uncharted.m4a',
+                    primaryGenreName: 'Pop',
+                  },
+                ],
+              }),
+            } as Response
+          }
           return {
             ok: true,
             status: 200,
@@ -328,5 +348,54 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Next$/i }))
     expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
     expect(screen.getByText('0.5 seconds')).toBeInTheDocument()
+  })
+
+  it('scrolls the day and endless strips with arrows, opens the month calendar, and allows full catalog search in Global', async () => {
+    const todayKey = getLocalDateKey()
+    const fiveDaysAgo = offsetDateKey(todayKey, -5)
+    const yesterday = offsetDateKey(todayKey, -1)
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/Search by title or artist/i)).toBeInTheDocument()
+    })
+
+    // Global search queries the broader catalog so popular songs like Uncharted can be picked
+    const input = screen.getByPlaceholderText(/Search by title or artist/i)
+    fireEvent.change(input, { target: { value: 'Uncharted' } })
+    const unchartedOpt = await screen.findByRole('option', { name: /Uncharted/i })
+    expect(unchartedOpt).toHaveTextContent('Sara Bareilles')
+    fireEvent.click(unchartedOpt)
+    expect(screen.getByRole('button', { name: /^Submit$/i })).not.toBeDisabled()
+
+    // Daily strip arrows: right arrow disabled at today, left arrow shifts window back to reveal older dates
+    const earlierDaysBtn = screen.getByRole('button', { name: /Scroll to earlier days/i })
+    const laterDaysBtn = screen.getByRole('button', { name: /Scroll to later days/i })
+    expect(laterDaysBtn).toBeDisabled()
+    expect(screen.queryByTitle(`Daily challenge for ${fiveDaysAgo}`)).not.toBeInTheDocument()
+
+    fireEvent.click(earlierDaysBtn)
+    expect(screen.getByTitle(`Daily challenge for ${fiveDaysAgo}`)).toBeInTheDocument()
+    expect(laterDaysBtn).not.toBeDisabled()
+
+    // Clicking the month badge opens a real calendar dialog and lets you pick a day
+    fireEvent.click(screen.getByRole('button', { name: /Open calendar/i }))
+    const calDialog = screen.getByRole('dialog', { name: /Pick a daily challenge date/i })
+    expect(calDialog).toBeInTheDocument()
+    fireEvent.click(screen.getByTitle(`Play ${yesterday}`))
+    expect(screen.queryByRole('dialog', { name: /Pick a daily challenge date/i })).not.toBeInTheDocument()
+    expect(screen.getByTitle(`Daily challenge for ${yesterday}`)).toHaveClass('selected')
+
+    // Endless strip arrows: left arrow disabled at round 1, right arrow reveals further rounds
+    fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
+    const earlierRoundsBtn = screen.getByRole('button', { name: /Scroll to earlier rounds/i })
+    const laterRoundsBtn = screen.getByRole('button', { name: /Scroll to later rounds/i })
+    expect(earlierRoundsBtn).toBeDisabled()
+    expect(screen.queryByTitle('Endless Round #7')).not.toBeInTheDocument()
+
+    fireEvent.click(laterRoundsBtn)
+    expect(screen.getByTitle('Endless Round #7')).toBeInTheDocument()
+    expect(earlierRoundsBtn).not.toBeDisabled()
   })
 })
