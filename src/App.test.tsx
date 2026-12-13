@@ -488,4 +488,44 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     expect(screen.getByText('DROELOE')).toBeInTheDocument()
     expect(screen.getByText('San Holo')).toBeInTheDocument()
   })
+
+  it('scrolls the autocomplete dropdown container when navigating past visible options with ArrowDown/ArrowUp', async () => {
+    render(<App />)
+    const searchInput = await screen.findByPlaceholderText(/Search by title or artist/i)
+
+    // Query a common letter that yields 10+ candidates in Global
+    fireEvent.change(searchInput, { target: { value: 'a' } })
+    const listbox = screen.getByRole('listbox')
+    const options = screen.getAllByRole('option')
+    expect(options.length).toBeGreaterThanOrEqual(8)
+
+    // Stub scroll container geometry (260px viewport, each option 52px tall -> 5 fit in view)
+    Object.defineProperty(listbox, 'clientHeight', { value: 260, configurable: true })
+    options.forEach((opt, idx) => {
+      Object.defineProperty(opt, 'offsetParent', { value: listbox, configurable: true })
+      Object.defineProperty(opt, 'offsetTop', { value: idx * 52, configurable: true })
+      Object.defineProperty(opt, 'offsetHeight', { value: 52, configurable: true })
+    })
+    listbox.scrollTop = 0
+
+    // ArrowDown 6 times -> index 6 (top=312, bottom=364) exceeds 260 -> scrollTop moves to 104
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(searchInput, { key: 'ArrowDown' })
+    }
+    expect(options[6]).toHaveAttribute('aria-selected', 'true')
+    expect(listbox.scrollTop).toBe(104)
+
+    // ArrowUp 6 times -> index 0 (top=0) is above scrollTop -> scrollTop scrolls back to 0
+    for (let i = 0; i < 6; i++) {
+      fireEvent.keyDown(searchInput, { key: 'ArrowUp' })
+    }
+    expect(options[0]).toHaveAttribute('aria-selected', 'true')
+    expect(listbox.scrollTop).toBe(0)
+
+    // ArrowUp once more wraps to the last item and scrolls the dropdown to the bottom
+    fireEvent.keyDown(searchInput, { key: 'ArrowUp' })
+    const lastIdx = options.length - 1
+    expect(options[lastIdx]).toHaveAttribute('aria-selected', 'true')
+    expect(listbox.scrollTop).toBe((lastIdx + 1) * 52 - 260)
+  })
 })

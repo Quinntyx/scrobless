@@ -36,6 +36,9 @@ export function GuessInput({
     loading: boolean
   }>({ query: '', results: [], loading: false })
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const dropdownRef = useRef<HTMLDivElement | null>(null)
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const navSourceRef = useRef<'keyboard' | 'mouse'>('keyboard')
 
   useEffect(() => {
     if (!selected) {
@@ -154,8 +157,31 @@ export function GuessInput({
   }, [allowGlobalSearch, activeRemote, poolMatches])
 
   useEffect(() => {
+    navSourceRef.current = 'keyboard'
     setHighlightedIndex(0)
+    if (dropdownRef.current) {
+      dropdownRef.current.scrollTop = 0
+    }
   }, [options.length, query])
+
+  useEffect(() => {
+    if (!dropdownOpen || navSourceRef.current !== 'keyboard') return
+    const dropdown = dropdownRef.current
+    const el = optionRefs.current[highlightedIndex]
+    if (!dropdown || !el) return
+
+    const optTop =
+      el.offsetParent === dropdown
+        ? el.offsetTop
+        : el.getBoundingClientRect().top - dropdown.getBoundingClientRect().top + dropdown.scrollTop
+    const optBottom = optTop + el.offsetHeight
+
+    if (optTop < dropdown.scrollTop) {
+      dropdown.scrollTop = optTop
+    } else if (optBottom > dropdown.scrollTop + dropdown.clientHeight) {
+      dropdown.scrollTop = optBottom - dropdown.clientHeight
+    }
+  }, [highlightedIndex, dropdownOpen, options.length])
 
   const pickOption = (option: SearchCandidate) => {
     onSelect(option)
@@ -196,11 +222,13 @@ export function GuessInput({
               if (dropdownOpen && options.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
+                  navSourceRef.current = 'keyboard'
                   setHighlightedIndex((i) => (i + 1) % options.length)
                   return
                 }
                 if (e.key === 'ArrowUp') {
                   e.preventDefault()
+                  navSourceRef.current = 'keyboard'
                   setHighlightedIndex((i) => (i - 1 + options.length) % options.length)
                   return
                 }
@@ -235,15 +263,21 @@ export function GuessInput({
         </div>
 
         {dropdownOpen && !selected && trimmedQuery.length > 0 && (
-          <div className="search-dropdown" role="listbox">
+          <div className="search-dropdown" role="listbox" ref={dropdownRef}>
             {options.map((item, idx) => (
               <button
                 key={`${item.id}-${idx}`}
+                ref={(node) => {
+                  optionRefs.current[idx] = node
+                }}
                 type="button"
                 role="option"
                 aria-selected={idx === highlightedIndex}
                 className={`search-option${idx === highlightedIndex ? ' highlighted' : ''}`}
-                onMouseEnter={() => setHighlightedIndex(idx)}
+                onMouseEnter={() => {
+                  navSourceRef.current = 'mouse'
+                  setHighlightedIndex(idx)
+                }}
                 onClick={() => pickOption(item)}
               >
                 {item.artworkUrl ? (
