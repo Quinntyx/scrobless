@@ -595,11 +595,16 @@ button {
   right: 0;
   max-height: 260px;
   overflow-y: auto;
+  scrollbar-width: none;
   background: #1e2225;
   border: 1px solid #353a3e;
   border-radius: 8px;
   box-shadow: 0 14px 32px rgba(0, 0, 0, 0.55);
   z-index: 40;
+}
+
+.search-dropdown::-webkit-scrollbar {
+  display: none;
 }
 
 .search-option {

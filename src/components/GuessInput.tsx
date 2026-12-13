@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Search, X } from 'lucide-react'
 import type { SearchCandidate, Track } from '../types'
-import { normalizeArtistToken, normalizeText, normalizeTrackTitle } from '../lib/artistMatch'
-import { searchItunesCatalog } from '../lib/itunes'
+import { normalizeText } from '../lib/artistMatch'
 
 interface GuessInputProps {
   catalog: readonly Track[]
@@ -24,21 +23,16 @@ export function GuessInput({
   onSkip,
 }: GuessInputProps) {
   const [query, setQuery] = useState('')
-  const [remoteResults, setRemoteResults] = useState<SearchCandidate[]>([])
-  const [isSearching, setIsSearching] = useState(false)
   const [dropdownOpen, setDropdownOpen] = useState(false)
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const containerRef = useRef<HTMLDivElement | null>(null)
 
-  // Sync displayed text when selection is cleared externally (e.g. after submit/skip)
   useEffect(() => {
     if (!selected) {
       setQuery('')
-      setRemoteResults([])
     }
   }, [selected])
 
-  // Close dropdown on outside click
   useEffect(() => {
     const handlePointerDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -49,66 +43,48 @@ export function GuessInput({
     return () => document.removeEventListener('mousedown', handlePointerDown)
   }, [])
 
-  // Debounced live iTunes catalog search so players can guess any track (not only pool tracks)
-  useEffect(() => {
-    const trimmed = query.trim()
-    if (trimmed.length < 2 || selected) {
-      setRemoteResults([])
-      setIsSearching(false)
-      return
-    }
+  // Strictly filter to songs in the current pool, ranking title/artist prefix matches first
+  const poolMatches = useMemo(() => {
+    const q = normalizeText(query)
+    if (!q) return []
 
-    let cancelled = false
-    setIsSearching(true)
-    const timer = window.setTimeout(async () => {
-      const results = await searchItunesCatalog(trimmed, 8)
-      if (!cancelled) {
-        setRemoteResults(results)
-        setIsSearching(false)
-      }
-    }, 220)
-
-    return () => {
-      cancelled = true
-      window.clearTimeout(timer)
-    }
-  }, [query, selected])
-
-  // Blend matching tracks from the current challenge pool + live iTunes results, deduplicated
-  const combinedResults = useMemo(() => {
-    const trimmed = normalizeText(query)
-    if (trimmed.length < 2) return []
-
-    const localMatches: SearchCandidate[] = []
+    const scored: Array<{ score: number; candidate: SearchCandidate }> = []
     for (const t of catalog) {
-      const hay = normalizeText(`${t.title} ${t.artist}`)
-      if (hay.includes(trimmed)) {
-        localMatches.push({
+      const titleNorm = normalizeText(t.title)
+      const artistNorm = normalizeText(t.artist)
+      const combined = `${titleNorm} ${artistNorm}`
+
+      if (!combined.includes(q)) continue
+
+      let score = 1
+      if (titleNorm.startsWith(q)) score = 4
+      else if (artistNorm.startsWith(q)) score = 3
+      else if (titleNorm.includes(q)) score = 2
+
+      scored.push({
+        score,
+        candidate: {
           id: t.id,
           title: t.title,
           artist: t.artist,
           artists: t.artists,
           album: t.album,
           artworkUrl: t.artworkUrl,
-        })
-      }
+        },
+      })
     }
 
-    const seen = new Set<string>()
-    const merged: SearchCandidate[] = []
-    for (const item of [...localMatches.slice(0, 6), ...remoteResults]) {
-      const key = `${normalizeTrackTitle(item.title)}|${normalizeArtistToken(item.artist)}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      merged.push(item)
-      if (merged.length >= 10) break
-    }
-    return merged
-  }, [catalog, query, remoteResults])
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      return a.candidate.title.localeCompare(b.candidate.title)
+    })
+
+    return scored.slice(0, 12).map((s) => s.candidate)
+  }, [catalog, query])
 
   useEffect(() => {
     setHighlightedIndex(0)
-  }, [combinedResults.length, query])
+  }, [poolMatches.length, query])
 
   const pickOption = (option: SearchCandidate) => {
     onSelect(option)
@@ -129,29 +105,29 @@ export function GuessInput({
             disabled={disabled}
             aria-label="Search for a track"
             onFocus={() => {
-              if (query.trim().length >= 2 && !selected) setDropdownOpen(true)
+              if (query.trim().length > 0 && !selected) setDropdownOpen(true)
             }}
             onChange={(e) => {
               const next = e.target.value
               setQuery(next)
               if (selected) onSelect(null)
-              setDropdownOpen(next.trim().length >= 2)
+              setDropdownOpen(next.trim().length > 0)
             }}
             onKeyDown={(e) => {
-              if (dropdownOpen && combinedResults.length > 0) {
+              if (dropdownOpen && poolMatches.length > 0) {
                 if (e.key === 'ArrowDown') {
                   e.preventDefault()
-                  setHighlightedIndex((i) => (i + 1) % combinedResults.length)
+                  setHighlightedIndex((i) => (i + 1) % poolMatches.length)
                   return
                 }
                 if (e.key === 'ArrowUp') {
                   e.preventDefault()
-                  setHighlightedIndex((i) => (i - 1 + combinedResults.length) % combinedResults.length)
+                  setHighlightedIndex((i) => (i - 1 + poolMatches.length) % poolMatches.length)
                   return
                 }
                 if (e.key === 'Enter' && !selected) {
                   e.preventDefault()
-                  pickOption(combinedResults[highlightedIndex] ?? combinedResults[0])
+                  pickOption(poolMatches[highlightedIndex] ?? poolMatches[0])
                   return
                 }
               }
@@ -177,9 +153,9 @@ export function GuessInput({
           )}
         </div>
 
-        {dropdownOpen && !selected && query.trim().length >= 2 && (
+        {dropdownOpen && !selected && query.trim().length > 0 && (
           <div className="search-dropdown" role="listbox">
-            {combinedResults.map((item, idx) => (
+            {poolMatches.map((item, idx) => (
               <button
                 key={`${item.id}-${idx}`}
                 type="button"
@@ -200,11 +176,8 @@ export function GuessInput({
                 </div>
               </button>
             ))}
-            {isSearching && combinedResults.length === 0 && (
-              <div className="search-status-row">Searching tracks...</div>
-            )}
-            {!isSearching && combinedResults.length === 0 && (
-              <div className="search-status-row">No matching tracks found</div>
+            {poolMatches.length === 0 && (
+              <div className="search-status-row">No songs in this pool match &ldquo;{query.trim()}&rdquo;</div>
             )}
           </div>
         )}

@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import App from './App'
 import { encodeChallenge } from './lib/magicLink'
 import { GENRE_BITS } from './lib/genres'
+import { feistelPermute, getCycleSeed, getLocalDateKey } from './lib/prng'
 import type { ChallengePayload } from './types'
 
 const MOCK_TRACKS = [
@@ -134,18 +135,32 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     })
   })
 
-  it('evaluates red, yellow, and green guesses and keeps synced Endless round across reload', async () => {
-    const singleTargetLobby: ChallengePayload = {
+  it('evaluates red, yellow, and green guesses strictly from pool autocomplete and keeps Endless round across reload', async () => {
+    // Pick a deterministic seed where Die With A Smile (highest ID -> sorted index 2) is today's daily pick
+    const todayKey = getLocalDateKey()
+    let seedForDieWithASmile = 1
+    for (let s = 1; s < 5000; s++) {
+      if (feistelPermute(0, 3, getCycleSeed(s, 'top', todayKey, 0)) === 2) {
+        seedForDieWithASmile = s
+        break
+      }
+    }
+
+    const poolLobby: ChallengePayload = {
       version: 1,
       name: 'Color Check Lobby',
-      seed: 999,
+      seed: seedForDieWithASmile,
       period: 'weeks12',
       cutoffTs: 1796601600,
       users: ['alice'],
-      tracks: [{ id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b1 }],
+      tracks: [
+        { id: 576670459, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+        { id: 1050204626, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+        { id: 1762656732, genreMask: GENRE_BITS.pop, listenerMask: 0b1 },
+      ],
     }
 
-    const token = encodeChallenge(singleTargetLobby)
+    const token = encodeChallenge(poolLobby)
     window.history.replaceState(null, '', `/#c=${token}`)
 
     render(<App />)
@@ -155,6 +170,10 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     })
 
     const input = screen.getByPlaceholderText(/Search by title or artist/i)
+
+    // Searching a track NOT in the pool should show no external spam results
+    fireEvent.change(input, { target: { value: 'CheerMusicPro' } })
+    expect(screen.getByText(/No songs in this pool match/i)).toBeInTheDocument()
 
     // 1) Red guess (Ed Sheeran - Photograph)
     fireEvent.change(input, { target: { value: 'Photograph' } })

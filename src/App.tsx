@@ -70,25 +70,26 @@ function buildShareText(params: {
   endlessRound: number
   guesses: GuessEntry[]
   outcome: 'won' | 'lost'
-  shareUrl: string
+  siteUrl: string
 }): string {
   const genreLabel = GENRE_TABS.find((t) => t.key === params.genre)?.label ?? 'Top Hits'
   const header =
     params.mode === 'daily'
-      ? `Scrobless (${params.challengeName}) · ${genreLabel} · ${params.dateKey}`
-      : `Scrobless (${params.challengeName}) · ${genreLabel} Endless #${params.endlessRound} · ${params.dateKey}`
+      ? `Scrobless · ${params.challengeName} (${genreLabel}) · ${params.dateKey}`
+      : `Scrobless · ${params.challengeName} (${genreLabel}) #${params.endlessRound}`
 
-  const squares = params.guesses
-    .map((g) => {
-      if (g.status === 'green') return '🟩'
-      if (g.status === 'yellow') return '🟨'
-      if (g.status === 'red') return '🟥'
-      return '⬛'
-    })
-    .join('')
+  const filled: string[] = params.guesses.map((g) => {
+    if (g.status === 'green') return '🟩'
+    if (g.status === 'yellow') return '🟨'
+    if (g.status === 'red') return '🟥'
+    return '⬛'
+  })
+  while (filled.length < MAX_ATTEMPTS) {
+    filled.push('⬜')
+  }
 
   const icon = params.outcome === 'won' ? '🔊' : '🔇'
-  return `${header}\n${icon} ${squares}\n${params.shareUrl}`
+  return `${header}\n${icon} ${filled.join('')}\n${params.siteUrl}`
 }
 
 function liveLobbyId(config: LiveLobbyConfig): string {
@@ -397,6 +398,11 @@ export function App() {
   const activeDateKey = mode === 'daily' ? selectedDateKey : todayKey
   const activeRoundIndex = mode === 'daily' ? 0 : selectedEndlessRound
 
+  const activeGenreTracks = useMemo(
+    () => tracks.filter((t) => matchesGenre(t.genreMask, genre)),
+    [tracks, genre],
+  )
+
   const targetTrack = useMemo(
     () => pickTrackForDateAndRound(tracks, challenge.seed, genre, activeDateKey, activeRoundIndex),
     [tracks, challenge.seed, genre, activeDateKey, activeRoundIndex],
@@ -566,6 +572,7 @@ export function App() {
 
   const handleShareResult = async () => {
     if (currentRoundState.outcome === 'playing') return
+    const siteUrl = `${window.location.origin}${window.location.pathname === '/' ? '' : window.location.pathname}`
     const text = buildShareText({
       challengeName: challenge.name,
       mode,
@@ -574,7 +581,7 @@ export function App() {
       endlessRound: selectedEndlessRound,
       guesses: currentRoundState.guesses,
       outcome: currentRoundState.outcome,
-      shareUrl: currentMagicUrl,
+      siteUrl,
     })
     try {
       await navigator.clipboard.writeText(text)
@@ -775,7 +782,7 @@ export function App() {
                 {audio.error && <div className="audio-error-msg">{audio.error}</div>}
 
                 <GuessInput
-                  catalog={tracks}
+                  catalog={activeGenreTracks}
                   selected={selectedCandidate}
                   disabled={false}
                   nextSkipLabel={nextSkipLabel}
