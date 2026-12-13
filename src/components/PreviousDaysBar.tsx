@@ -34,9 +34,9 @@ export function PreviousDaysBar({
     const roundNumbers = Array.from({ length: 8 }, (_, i) => startRound + i)
 
     return (
-      <section className="days-section" aria-label="Synced endless rounds">
+      <section className="days-section" aria-label="Endless rounds">
         <div className="days-header-row">
-          <span>SYNCED ENDLESS ROUNDS</span>
+          <span>ENDLESS</span>
           <span>
             STREAK <span className="countdown-time">{endlessProgress.streak}</span> · RESETS IN
             <span className="countdown-time">{countdown}</span>
@@ -44,9 +44,8 @@ export function PreviousDaysBar({
         </div>
 
         <div className="days-circles-row">
-          <div className="month-badge-btn" title="Date-seeded synced endless mode">
-            <InfinityIcon size={13} />
-            <span>SYNC</span>
+          <div className="month-badge-btn" title="Unlimited mode">
+            <InfinityIcon size={15} />
           </div>
 
           {roundNumbers.map((roundNum) => {

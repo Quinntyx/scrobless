@@ -1,141 +1,189 @@
-import { Check, Copy, Plus, RotateCcw, Trash2, Users, X } from 'lucide-react'
-import type { ChallengePayload, JoinedLobby } from '../types'
+import { useEffect } from 'react'
+import { Calendar, Check, Copy, HelpCircle, Infinity as InfinityIcon, Plus, Sparkles, Trash2, Users, X } from 'lucide-react'
+import type { GameMode, JoinedLobby } from '../types'
 
 interface MenuDrawerProps {
-  currentChallenge: ChallengePayload
+  open: boolean
+  mode: GameMode
   activeLobbyId: string | null
   joinedLobbies: JoinedLobby[]
-  copiedLink: boolean
+  copiedLobbyId: string | null
   onClose: () => void
+  onSelectMode: (mode: GameMode) => void
   onOpenChallengeModal: () => void
-  onCopyMagicLink: () => void
+  onOpenHelp: () => void
+  onCopyLobbyLink: (lobby: JoinedLobby) => void
   onSelectLobby: (lobby: JoinedLobby) => void
   onRemoveLobby: (lobbyId: string) => void
   onLoadStarterMix: () => void
 }
 
 export function MenuDrawer({
-  currentChallenge,
+  open,
+  mode,
   activeLobbyId,
   joinedLobbies,
-  copiedLink,
+  copiedLobbyId,
   onClose,
+  onSelectMode,
   onOpenChallengeModal,
-  onCopyMagicLink,
+  onOpenHelp,
+  onCopyLobbyLink,
   onSelectLobby,
   onRemoveLobby,
   onLoadStarterMix,
 }: MenuDrawerProps) {
+  useEffect(() => {
+    if (!open) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.body.style.overflow = prev
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open, onClose])
+
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <aside className="drawer-panel" aria-label="Scrobless menu" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-header" style={{ marginBottom: 4 }}>
-          <strong style={{ fontSize: '1.15rem', fontWeight: 900, letterSpacing: '-0.04em' }}>Scrobless</strong>
+    <div
+      className={`drawer-backdrop${open ? ' open' : ''}`}
+      aria-hidden={!open}
+      onClick={onClose}
+    >
+      <aside
+        className={`drawer-panel${open ? ' open' : ''}`}
+        aria-label="Scrobless menu"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="drawer-top">
+          <span className="drawer-brand">Scrobless</span>
           <button type="button" className="modal-close-btn" aria-label="Close menu" onClick={onClose}>
             <X size={18} />
           </button>
         </div>
 
-        <div>
-          <div className="drawer-section-title">Active Lobby</div>
-          <div
-            style={{
-              background: '#141618',
-              border: '1px solid #2b2f32',
-              borderRadius: 8,
-              padding: 12,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{currentChallenge.name}</div>
-            {currentChallenge.users.length > 0 && (
-              <div className="tag-row">
-                {currentChallenge.users.map((u) => (
-                  <span key={u} className="tag-chip">
-                    @{u}
-                  </span>
-                ))}
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+        <div className="drawer-block">
+          <div className="drawer-section-title">Mode</div>
+          <div className="drawer-nav-group">
+            <button
+              type="button"
+              className={`drawer-nav-row${mode === 'daily' ? ' active' : ''}`}
+              onClick={() => {
+                onSelectMode('daily')
+                onClose()
+              }}
+            >
+              <Calendar size={15} />
+              <span>Daily</span>
+            </button>
+            <button
+              type="button"
+              className={`drawer-nav-row${mode === 'endless' ? ' active' : ''}`}
+              onClick={() => {
+                onSelectMode('endless')
+                onClose()
+              }}
+            >
+              <InfinityIcon size={15} />
+              <span>Unlimited</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="drawer-block drawer-groups-block">
+          <div className="drawer-section-header">
+            <span className="drawer-section-title" style={{ marginBottom: 0 }}>Groups</span>
+            <button
+              type="button"
+              className="drawer-inline-add"
+              onClick={() => {
+                onClose()
+                onOpenChallengeModal()
+              }}
+            >
+              <Plus size={13} /> New
+            </button>
+          </div>
+
+          <div className="drawer-group-list">
+            {joinedLobbies.map((item) => {
+              const isActive = item.id === activeLobbyId
+              const isCopied = copiedLobbyId === item.id
+              return (
+                <div key={item.id} className={`drawer-group-card${isActive ? ' active' : ''}`}>
+                  <button
+                    type="button"
+                    className="drawer-group-main"
+                    onClick={() => {
+                      onSelectLobby(item)
+                      onClose()
+                    }}
+                  >
+                    <span className="drawer-group-title">
+                      <Users size={13} />
+                      <span>{item.name}</span>
+                    </span>
+                    <span className="drawer-group-sub">{item.users.join(', ')}</span>
+                  </button>
+
+                  <div className="drawer-group-actions">
+                    <button
+                      type="button"
+                      className="drawer-icon-action"
+                      title="Copy invite link"
+                      aria-label={`Copy invite link for ${item.name}`}
+                      onClick={() => onCopyLobbyLink(item)}
+                    >
+                      {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="drawer-icon-action danger"
+                      title={`Remove ${item.name}`}
+                      aria-label={`Remove ${item.name}`}
+                      onClick={() => onRemoveLobby(item.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+
+            <div className={`drawer-group-card${activeLobbyId === null ? ' active' : ''}`}>
               <button
                 type="button"
-                className="action-btn primary"
-                style={{ height: 34, fontSize: '0.78rem' }}
-                onClick={onCopyMagicLink}
+                className="drawer-group-main"
+                onClick={() => {
+                  onLoadStarterMix()
+                  onClose()
+                }}
               >
-                {copiedLink ? <Check size={13} /> : <Copy size={13} />}
-                {copiedLink ? 'Copied!' : 'Copy Invite Link'}
+                <span className="drawer-group-title">
+                  <Sparkles size={13} />
+                  <span>Starter Mix</span>
+                </span>
+                <span className="drawer-group-sub">Default playlist</span>
               </button>
             </div>
           </div>
         </div>
 
-        <div>
+        <div className="drawer-footer">
           <button
             type="button"
-            className="action-btn secondary"
-            style={{ width: '100%', height: 38, marginBottom: 8 }}
+            className="drawer-nav-row"
             onClick={() => {
               onClose()
-              onOpenChallengeModal()
+              onOpenHelp()
             }}
           >
-            <Plus size={14} /> New Group
+            <HelpCircle size={15} />
+            <span>How to Play</span>
           </button>
-          <button
-            type="button"
-            className="action-btn secondary"
-            style={{ width: '100%', height: 36, fontSize: '0.78rem' }}
-            onClick={() => {
-              onLoadStarterMix()
-              onClose()
-            }}
-          >
-            <RotateCcw size={13} /> Play Starter Mix
-          </button>
-        </div>
-
-        <div>
-          <div className="drawer-section-title">Your Joined Lobbies ({joinedLobbies.length})</div>
-          {joinedLobbies.length === 0 ? (
-            <div style={{ fontSize: '0.78rem', color: '#8b9197', lineHeight: 1.45 }}>
-              Open a friend&apos;s join link or create a lobby to save it here. Once joined, you can open
-              Scrobless directly each day and click through all your lobbies.
-            </div>
-          ) : (
-            joinedLobbies.map((item) => (
-              <div key={item.id} className="drawer-lobby-row">
-                <button
-                  type="button"
-                  className={`drawer-item-btn${item.id === activeLobbyId ? ' active' : ''}`}
-                  style={{ marginBottom: 0, flex: 1 }}
-                  onClick={() => {
-                    onSelectLobby(item)
-                    onClose()
-                  }}
-                >
-                  <span style={{ fontWeight: 600, fontSize: '0.84rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Users size={13} /> {item.name}
-                  </span>
-                  <span style={{ fontSize: '0.72rem', color: '#8b9197' }}>
-                    {item.users.join(', ')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="drawer-remove-btn"
-                  title={`Leave ${item.name}`}
-                  aria-label={`Remove lobby ${item.name}`}
-                  onClick={() => onRemoveLobby(item.id)}
-                >
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))
-          )}
         </div>
       </aside>
     </div>

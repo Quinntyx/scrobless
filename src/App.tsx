@@ -132,6 +132,7 @@ export function App() {
   const [countdown, setCountdown] = useState<string>(() => formatCountdownToMidnight())
   const [toast, setToast] = useState<string | null>(null)
   const [copiedShare, setCopiedShare] = useState(false)
+  const [copiedLobbyId, setCopiedLobbyId] = useState<string | null>(null)
 
   // Modals & Drawer
   const [menuOpen, setMenuOpen] = useState(false)
@@ -653,8 +654,6 @@ export function App() {
   return (
     <div className="app-shell">
       <Header
-        challengeName={challenge.name}
-        users={challenge.users}
         isStarterMix={isStarterMix}
         onOpenMenu={() => setMenuOpen(true)}
         onOpenHelp={() => setHelpOpen(true)}
@@ -807,8 +806,7 @@ export function App() {
                       className="endless-next-btn"
                       onClick={handleAdvanceEndless}
                     >
-                      Next Synced Endless Track (#{Math.max(endlessProgress.currentRound, selectedEndlessRound) + 1}){' '}
-                      <ArrowRight size={15} />
+                      Next <ArrowRight size={15} />
                     </button>
                   </div>
                 )}
@@ -877,26 +875,36 @@ export function App() {
 
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
 
-      {menuOpen && (
-        <MenuDrawer
-          currentChallenge={challenge}
-          activeLobbyId={activeLobbyId}
-          joinedLobbies={joinedLobbies}
-          copiedLink={copiedShare}
-          onClose={() => setMenuOpen(false)}
-          onOpenChallengeModal={() => setChallengeModalOpen(true)}
-          onCopyMagicLink={() => void handleCopyMagicLink()}
-          onSelectLobby={activateSavedLobby}
-          onRemoveLobby={handleRemoveLobby}
-          onLoadStarterMix={() => {
-            saveActiveLobbyId(null)
-            setActiveLobbyId(null)
-            setPendingLiveLobby(null)
-            setChallenge(STARTER_CHALLENGE)
-            setIsStarterMix(true)
-          }}
-        />
-      )}
+      <MenuDrawer
+        open={menuOpen}
+        mode={mode}
+        activeLobbyId={activeLobbyId}
+        joinedLobbies={joinedLobbies}
+        copiedLobbyId={copiedLobbyId}
+        onClose={() => setMenuOpen(false)}
+        onSelectMode={(nextMode) => setMode(nextMode)}
+        onOpenChallengeModal={() => setChallengeModalOpen(true)}
+        onOpenHelp={() => setHelpOpen(true)}
+        onCopyLobbyLink={(lobby) => {
+          const url = `${window.location.origin}${window.location.pathname}${lobby.joinHash}`
+          void navigator.clipboard.writeText(url).then(() => {
+            setCopiedLobbyId(lobby.id)
+            showToast('Invite link copied!')
+            window.setTimeout(() => setCopiedLobbyId((prev) => (prev === lobby.id ? null : prev)), 2000)
+          }).catch(() => {
+            showToast('Could not access clipboard.')
+          })
+        }}
+        onSelectLobby={activateSavedLobby}
+        onRemoveLobby={handleRemoveLobby}
+        onLoadStarterMix={() => {
+          saveActiveLobbyId(null)
+          setActiveLobbyId(null)
+          setPendingLiveLobby(null)
+          setChallenge(STARTER_CHALLENGE)
+          setIsStarterMix(true)
+        }}
+      />
 
       {toast && (
         <div className="toast-banner" role="status" aria-live="polite">

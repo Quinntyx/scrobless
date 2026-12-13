@@ -53,7 +53,7 @@ export function ResultsModal({
 
         <div style={{ fontSize: '0.76rem', color: '#8b9197', marginBottom: 12 }}>
           {challengeName} · {genreLabel} ·{' '}
-          {mode === 'daily' ? `Daily (${dateKey})` : `Synced Endless #${endlessRound} (${dateKey})`}
+          {mode === 'daily' ? `Daily (${dateKey})` : `Endless #${endlessRound}`}
         </div>
 
         <div className="result-track-card">
@@ -124,7 +124,7 @@ export function ResultsModal({
 
           {mode === 'endless' && onNextEndless ? (
             <button type="button" className="action-btn secondary" onClick={onNextEndless}>
-              Next Track <ArrowRight size={14} />
+              Next <ArrowRight size={14} />
             </button>
           ) : (
             <button type="button" className="action-btn secondary" onClick={onClose}>
