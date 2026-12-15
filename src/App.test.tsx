@@ -401,7 +401,6 @@ describe('Scrobless UI & Lobby Join Flow', () => {
 
   it('supports keyboard shortcuts: S to skip, Tab to focus guess bar, and Enter on score screen to advance', async () => {
     const todayKey = getLocalDateKey()
-    const yesterday = offsetDateKey(todayKey, -1)
 
     render(<App />)
 
@@ -431,10 +430,11 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     }
     expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
 
-    // Pressing Enter on the Daily score screen advances to the previous unplayed day
+    // Pressing Enter on the Daily score screen advances to the next section (Pop) on the same day, NOT yesterday
     fireEvent.keyDown(window, { key: 'Enter' })
     expect(screen.queryByRole('dialog', { name: /Round results/i })).not.toBeInTheDocument()
-    expect(screen.getByTitle(`Daily challenge for ${yesterday}`)).toHaveClass('selected')
+    expect(screen.getByTitle(`Daily challenge for ${todayKey}`)).toHaveClass('selected')
+    expect(screen.getByRole('button', { name: /^Pop$/i })).toHaveAttribute('aria-pressed', 'true')
 
     // Switch to Unlimited mode, finish round #1 with S, press Enter on score modal -> advances to #2
     fireEvent.click(screen.getByRole('button', { name: /Unlimited Mode/i }))
@@ -527,5 +527,105 @@ describe('Scrobless UI & Lobby Join Flow', () => {
     const lastIdx = options.length - 1
     expect(options[lastIdx]).toHaveAttribute('aria-selected', 'true')
     expect(listbox.scrollTop).toBe((lastIdx + 1) * 52 - 260)
+  })
+
+  it('advances Next in Daily mode across sections and then into the next group on the same date', async () => {
+    const todayKey = getLocalDateKey()
+    // Join a custom group via magic link, then switch to Global and finish all Global sections
+    const customPayload: ChallengePayload = {
+      version: 2,
+      name: 'EDM Squad',
+      seed: 77777,
+      period: 'overall',
+      cutoffTs: 1765065600,
+      users: ['DROELOE'],
+      categories: ['Electronic'],
+      tracks: [
+        { id: 1762656732, genreMask: 1, listenerMask: 0 },
+        { id: 576670459, genreMask: 1, listenerMask: 0 },
+      ],
+    }
+    window.location.hash = `#c=${encodeChallenge(customPayload)}`
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /EDM Squad/i })).toBeInTheDocument()
+    })
+
+    // Switch to Global
+    fireEvent.click(screen.getByRole('button', { name: /Global/i }))
+    expect(screen.getByRole('button', { name: /^Top Hits$/i })).toHaveAttribute('aria-pressed', 'true')
+
+    // Complete all 5 Global tabs (Top Hits -> Pop -> Rock -> Hip Hop -> EDM) via Next
+    const expectedOrder = ['Pop', 'Rock', 'Hip Hop', 'EDM']
+    for (const nextTab of expectedOrder) {
+      for (let i = 0; i < 5; i++) {
+        fireEvent.keyDown(window, { key: 's' })
+      }
+      expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+      fireEvent.keyDown(window, { key: 'Enter' })
+      expect(screen.getByRole('button', { name: new RegExp(`^${nextTab}$`, 'i') })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      )
+      expect(screen.getByTitle(`Daily challenge for ${todayKey}`)).toHaveClass('selected')
+    }
+
+    // Finish the last Global tab (EDM) -> hitting Next advances to the next group (EDM Squad) on todayKey!
+    for (let i = 0; i < 5; i++) {
+      fireEvent.keyDown(window, { key: 's' })
+    }
+    expect(screen.getByRole('dialog', { name: /Round results/i })).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Enter' })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /EDM Squad/i })).toHaveClass('active')
+    })
+    expect(await screen.findByTitle(`Daily challenge for ${todayKey}`)).toHaveClass('selected')
+  })
+
+  it('resets date/round when clicking category tabs and prevents Space from re-toggling mode after clicking Unlimited Mode', async () => {
+    const todayKey = getLocalDateKey()
+    const yesterday = offsetDateKey(todayKey, -1)
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByTitle(`Daily challenge for ${yesterday}`)).toBeInTheDocument()
+    })
+
+    // Daily mode: select yesterday on Top Hits, then click Pop -> resets back to todayKey
+    fireEvent.click(screen.getByTitle(`Daily challenge for ${yesterday}`))
+    expect(screen.getByTitle(`Daily challenge for ${yesterday}`)).toHaveClass('selected')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Pop$/i }))
+    expect(screen.getByRole('button', { name: /^Pop$/i })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByTitle(`Daily challenge for ${todayKey}`)).toHaveClass('selected')
+
+    // Click Unlimited Mode (simulate browser focusing the clicked button), then press Space -> stays in Unlimited mode
+    const modeBtn = screen.getByRole('button', { name: /Unlimited Mode/i })
+    modeBtn.focus()
+    fireEvent.click(modeBtn)
+    expect(screen.getByRole('button', { name: /Daily Challenge/i })).toBeInTheDocument()
+    expect(document.activeElement).not.toBe(modeBtn)
+
+    fireEvent.keyDown(window, { key: ' ', code: 'Space' })
+    expect(screen.getByRole('button', { name: /Daily Challenge/i })).toBeInTheDocument()
+
+    // In Unlimited mode: advance Pop to Round #2, inspect Round #1, then switch to Rock -> starts at Rock's Round #1,
+    // and switching back to Pop resets to Pop's current Round #2
+    for (let i = 0; i < 5; i++) {
+      fireEvent.keyDown(window, { key: 's' })
+    }
+    fireEvent.keyDown(window, { key: 'Enter' })
+    expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
+
+    fireEvent.click(screen.getByTitle('Endless Round #1'))
+    expect(screen.getByTitle('Endless Round #1')).toHaveClass('selected')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Rock$/i }))
+    expect(screen.getByTitle('Endless Round #1')).toHaveClass('selected')
+
+    fireEvent.click(screen.getByRole('button', { name: /^Pop$/i }))
+    expect(screen.getByTitle('Endless Round #2')).toHaveClass('selected')
   })
 })

@@ -33,7 +33,6 @@ import {
   fnv1a32,
   formatCountdownToMidnight,
   getLocalDateKey,
-  offsetDateKey,
   pickTrackForDateAndRound,
 } from './lib/prng'
 import {
@@ -725,33 +724,111 @@ export function App() {
   }, [endlessProgress, selectedEndlessRound, fingerprint, effectiveGenre, todayKey])
 
   const handleAdvanceDaily = useCallback(() => {
-    if (selectedDateKey < todayKey) {
-      let cursor = offsetDateKey(selectedDateKey, 1)
-      while (cursor <= todayKey) {
-        const entry = dailyProgress[`${effectiveGenre}:${cursor}`]
+    const targetDate = activeDateKey
+
+    // 1. Move to the next unplayed section (category tab) in the current group on targetDate
+    const playableTabs = categoryTabs.filter((tab) => (genreCounts[tab.key] ?? 0) > 0)
+    const curTabIdx = playableTabs.findIndex((tab) => tab.key === effectiveGenre)
+    if (playableTabs.length > 1) {
+      const start = curTabIdx >= 0 ? curTabIdx : 0
+      for (let step = 1; step < playableTabs.length; step++) {
+        const candidate = playableTabs[(start + step) % playableTabs.length]
+        const entry = dailyProgress[`${candidate.key}:${targetDate}`]
         if (!entry || entry.outcome === 'playing') {
-          setSelectedDateKey(cursor)
+          setGenre(candidate.key)
           setResultsModalOpen(false)
           return
         }
-        cursor = offsetDateKey(cursor, 1)
       }
     }
 
-    for (let back = 1; back <= 365; back++) {
-      const candidate = offsetDateKey(todayKey, -back)
-      if (candidate === selectedDateKey) continue
-      const entry = dailyProgress[`${effectiveGenre}:${candidate}`]
-      if (!entry || entry.outcome === 'playing') {
-        setSelectedDateKey(candidate)
+    // 2. All sections in the current group are done for targetDate -> advance to the next group
+    //    (in LobbyBar order: Global first, then joinedLobbies)
+    const allGroups: Array<JoinedLobby | null> = [null, ...joinedLobbies]
+    const curGroupIdx =
+      activeLobbyId === null
+        ? 0
+        : Math.max(0, joinedLobbies.findIndex((l) => l.id === activeLobbyId) + 1)
+
+    for (let step = 1; step < allGroups.length; step++) {
+      const nextGroup = allGroups[(curGroupIdx + step) % allGroups.length]
+      if (nextGroup === null) {
+        const globalFp = getChallengeFingerprint(STARTER_CHALLENGE)
+        const globalProgress = loadDailyProgress(globalFp)
+        const globalTabs = getChallengeTabs(STARTER_CHALLENGE)
+        const unplayedTab = globalTabs.find((tab) => {
+          const hasTracks = STARTER_CHALLENGE.tracks.some((t) =>
+            matchesGenre(t.genreMask, tab.key, globalTabs),
+          )
+          if (!hasTracks) return false
+          const entry = globalProgress[`${tab.key}:${targetDate}`]
+          return !entry || entry.outcome === 'playing'
+        })
+        if (unplayedTab) {
+          saveActiveLobbyId(null)
+          setActiveLobbyId(null)
+          setPendingLiveLobby(null)
+          setChallenge(STARTER_CHALLENGE)
+          setIsStarterMix(true)
+          setGenre(unplayedTab.key)
+          setSelectedDateKey(targetDate)
+          setResultsModalOpen(false)
+          return
+        }
+        continue
+      }
+
+      if (nextGroup.payload) {
+        const groupFp = getChallengeFingerprint(nextGroup.payload)
+        const groupProgress = loadDailyProgress(groupFp)
+        const groupTabs = getChallengeTabs(nextGroup.payload)
+        const unplayedTab = groupTabs.find((tab) => {
+          const hasTracks = nextGroup.payload!.tracks.some((t) =>
+            matchesGenre(t.genreMask, tab.key, groupTabs),
+          )
+          if (!hasTracks) return false
+          const entry = groupProgress[`${tab.key}:${targetDate}`]
+          return !entry || entry.outcome === 'playing'
+        })
+        if (unplayedTab) {
+          saveActiveLobbyId(nextGroup.id)
+          setActiveLobbyId(nextGroup.id)
+          setPendingLiveLobby(null)
+          setChallenge(nextGroup.payload)
+          setIsStarterMix(false)
+          setGenre(unplayedTab.key)
+          setSelectedDateKey(targetDate)
+          setResultsModalOpen(false)
+          return
+        }
+      } else if (nextGroup.liveConfig) {
+        activateSavedLobby(nextGroup)
+        setGenre('top')
+        setSelectedDateKey(targetDate)
         setResultsModalOpen(false)
         return
       }
     }
 
-    setSelectedDateKey(offsetDateKey(selectedDateKey, -1))
+    // 3. Every section across every group is already complete for targetDate
     setResultsModalOpen(false)
-  }, [selectedDateKey, todayKey, dailyProgress, effectiveGenre])
+    showToast(
+      targetDate === todayKey
+        ? 'All daily sections complete for today!'
+        : `All daily sections complete for ${targetDate}!`,
+    )
+  }, [
+    activeDateKey,
+    todayKey,
+    categoryTabs,
+    genreCounts,
+    effectiveGenre,
+    dailyProgress,
+    joinedLobbies,
+    activeLobbyId,
+    activateSavedLobby,
+    showToast,
+  ])
 
   const handleNextRound = useCallback(() => {
     if (mode === 'endless') {
@@ -912,7 +989,7 @@ export function App() {
       }
 
       if (e.code === 'Space') {
-        if (isTextInput || tag === 'button') return
+        if (isTextInput) return
         e.preventDefault()
         audio.toggle(unlockedSeconds)
         return
@@ -1024,7 +1101,16 @@ export function App() {
         tabs={categoryTabs}
         activeGenre={effectiveGenre}
         genreCounts={genreCounts}
-        onSelectGenre={(nextGenre) => setGenre(nextGenre)}
+        onSelectGenre={(nextGenre) => {
+          setGenre(nextGenre)
+          setSelectedDateKey(todayKey)
+          const nextEndless = loadEndlessProgress(fingerprint, nextGenre, todayKey)
+          setEndlessProgress(nextEndless)
+          setSelectedEndlessRound(nextEndless.currentRound)
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur()
+          }
+        }}
       />
 
       <main className="game-column">
@@ -1248,7 +1334,12 @@ export function App() {
               users={challenge.users}
               trackCount={tracks.length}
               isStarterMix={isStarterMix}
-              onToggleMode={() => setMode((m) => (m === 'daily' ? 'endless' : 'daily'))}
+              onToggleMode={() => {
+                setMode((m) => (m === 'daily' ? 'endless' : 'daily'))
+                if (document.activeElement instanceof HTMLElement) {
+                  document.activeElement.blur()
+                }
+              }}
               onOpenChallengeModal={() => setChallengeModalOpen(true)}
               onCopyMagicLink={() => void handleCopyMagicLink()}
             />
